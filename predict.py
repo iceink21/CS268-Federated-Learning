@@ -126,8 +126,8 @@ def main():
     if not os.path.exists(MODEL_IN):
         print(f"ERROR: '{MODEL_IN}' not found.", file=sys.stderr)
         print("Either it wasn't cloned with the repo, or you moved it. "
-              "Re-clone the repo, or run train.py to train your own model "
-              "and point MODEL_IN at fl_trained_model.pt instead.", file=sys.stderr)
+              "Re-clone the repo, or run simulate.py to train your own model "
+              "and point MODEL_IN at final_model.pt instead.", file=sys.stderr)
         sys.exit(1)
 
     # -- Banner ------------------------------------------------------------
