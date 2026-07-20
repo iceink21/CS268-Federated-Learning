@@ -20,7 +20,7 @@ Notes:
 
 import os
 
-# Same offline guard as train.py -- must be set BEFORE importing `datasets`.
+# Offline guard -- must be set BEFORE importing `datasets`.
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["HF_DATASETS_OFFLINE"] = "1"
 
@@ -35,7 +35,7 @@ from datasets import load_dataset
 from torchvision.transforms import Compose, Normalize, ToTensor
 
 # ---------------------------------------------------------------------------
-# Config -- must match train.py so the saved weights load and inputs align
+# Config -- must match the FedAvg training config so the saved weights load and inputs align
 # ---------------------------------------------------------------------------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_IN = os.path.join(SCRIPT_DIR, "best_fl_model.pt")
