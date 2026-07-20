@@ -1,17 +1,4 @@
-{
-  "mode": "federated",
-  "best_acc": 91.18,
-  "rounds_run": 64,
-  "config": {
-    "n_clients": 5,
-    "n_rounds": 100,
-    "local_epochs": 2,
-    "lr": 0.05,
-    "batch": 128,
-    "patience": 7,
-    "min_delta": 0.001
-  },
-  "history": [
+
     {
       "round": 1,
       "test_loss": 2.3044,
