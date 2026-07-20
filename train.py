@@ -36,7 +36,7 @@ from torch.utils.data import DataLoader
 from torchvision.transforms import Compose, Normalize, RandomCrop, RandomHorizontalFlip, ToTensor
 
 # ---------------------------------------------------------------------------
-# Config -- same knobs as fl_demo.py (tuned for a ~60-120s live run)
+# Config -- tuned for a ~60-120s live run
 # ---------------------------------------------------------------------------
 NUM_CLIENTS = 5          # 5 clients, each with private data
 IMGS_PER_CLIENT = 2000   # training images per client
