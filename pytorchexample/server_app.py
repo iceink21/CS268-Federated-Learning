@@ -101,11 +101,8 @@ def global_evaluate(server_round: int, arrays: ArrayRecord) -> MetricRecord:
     early_stop = _patience_counter >= EARLY_STOP_PATIENCE
     _round_results.append({
         "round": server_round,
-        "accuracy": round(test_acc, 4),
-        "loss": round(test_loss, 4),
-        "best_acc_so_far": round(_best_acc, 4),
-        "patience_counter": _patience_counter,
-        "early_stop_triggered": early_stop,
+        "test_loss": round(test_loss, 4),
+        "acc_pct": round(test_acc, 4),
     })
 
     if early_stop:
