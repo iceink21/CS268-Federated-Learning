@@ -1,11 +1,19 @@
 # Federated Learning บน CIFAR-10 — Flower + PyTorch
 
+<<<<<<< HEAD
 โปรเจกต์นี้ทำส่ง วิชา คต 268 ปัญญาประดิษฐ์ ครับ หัวข้อคือ Federated Learning (FL) — เทรนโมเดลจากหลายเครื่องพร้อมกันโดยที่ข้อมูลดิบไม่ต้องหลุดออกจากเครื่องไหนเลย
 
 จุดเริ่มต้นคือตัวอย่าง `quickstart-pytorch` ของ [Flower](https://flower.ai) แต่ผมเอามาปรับต่อพอสมควร — เขียน FedAvg เองใหม่ทั้งหมด (ไม่พึ่ง `flwr` เลยในบางสคริปต์), เพิ่ม early stopping, ทำให้รันออฟไลน์ได้เต็ม ๆ เพื่อเอาไปโชว์สดในห้องได้โดยไม่ต้องพึ่งเน็ตกลางคาบ
 
 > **รายวิชา:** คต 268 — ปัญญาประดิษฐ์
 > **โปรเจกต์ต้นทาง:** [`adap/flower` — quickstart-pytorch](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) (Apache-2.0)
+=======
+โปรเจกต์ Federated Learning (FL) ที่ทำงานได้จริง ต่อยอดจากตัวอย่าง quickstart-pytorch ของ [Flower](https://flower.ai) โดยเพิ่มการ implement FedAvg โดยมีสคริปต์เทรน, การพยากรณ์ที่รันแบบออฟไลน์ได้ และกลไก early stopping ที่สร้างขึ้นสำหรับโปรเจกต์วิชา คต 268 (ปัญญาประดิษฐ์) โดยจำแนกภาพ CIFAR-10 ด้วยการจำลองเทรนหลายไคลเอนต์ โดยข้อมูลดิบไม่หลุดออกจาก ไคลเอนต์ ในแต่ละราย
+
+> **รายวิชา:** คต 268 — ปัญญาประดิษฐ์
+> **หัวข้อ:** Federated Learning — การเรียนรู้แบบกระจายที่รักษาความเป็นส่วนตัว
+> **โปรเจกต์ต้นทาง:** [`adap/flower` — quickstart-pytorch](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) 
+>>>>>>> 575f1e3619ca206604d66b9fc1d6e4e54772c600
 
 ---
 
