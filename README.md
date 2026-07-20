@@ -195,4 +195,4 @@ w_(t+1) = Σ_k ( n_k / n ) * w_t^k
 
 ## เครดิต
 
-ฐานของโปรเจกต์ (`pytorchexample/` และโครงตัวอย่างเดิม) มาจาก `quickstart-pytorch` ของ [`adap/flower`](https://github.com/adap/flower) ภายใต้ Apache-2.0 (ดู `LICENSE`) ส่วน early stopping, การประกอบร่าง `_run_simulation()` ให้รัน in-process, และเครื่องมือพยากรณ์/แสดงผลทั้งหมด ผมเขียนต่อยอดขึ้นมาเองสำหรับงานวิชานี้ ส่วน FedAvg ที่เขียนเองล้วน ๆ (ตัวที่ให้ผล 91.18% ในรายงาน) อยู่ใน Colab notebook แยกต่างหาก ไม่ได้รวมมาในรีโปนี้
+ฐานของโปรเจกต์ (`pytorchexample/` และโครงตัวอย่างเดิม) มาจาก `quickstart-pytorch` ของ [`adap/flower`](https://github.com/adap/flower) ภายใต้ Apache-2.0 (ดู `LICENSE`) ส่วน early stopping, การประกอบร่าง `_run_simulation()` ให้รัน in-process, และเครื่องมือพยากรณ์/แสดงผลทั้งหมด ผมเขียนต่อยอดขึ้นมาเองสำหรับงานวิชานี้ ส่วน FedAvg ที่เขียนเองล้วน ๆ 
