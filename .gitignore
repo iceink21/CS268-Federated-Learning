@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
+
+# Regenerable training checkpoints (rerun train.py / simulate.py to get these back)
+final_model.pt
+fl_trained_model.pt
+
+# User-supplied images for predict_demo.py Part B
+demo_images/*
+!demo_images/.gitkeep
