@@ -120,7 +120,7 @@ cd CS268-Federated-Learning
 python simulate.py
 ```
 
-จำลอง 5 ไคลเอนต์ (ปรับได้ที่ `NUM_CLIENTS` ใน `simulate.py`), จำนวนรอบ/LR/batch size ปรับใน `pyproject.toml` ส่วน `[tool.flwr.app.config]` ได้เลย มี early stopping ในตัว (patience 3 รอบ) รันจบแล้วได้ `fl_round_results.json` กับ `final_model.pt`
+จำลอง 5 ไคลเอนต์ (ปรับได้ที่ `NUM_CLIENTS` ใน `simulate.py`), ค่าเริ่มต้นตอนนี้คือ max 100 รอบ, batch size 128 ปรับใน `pyproject.toml` ส่วน `[tool.flwr.app.config]` ได้เลย มี early stopping ที่หยุดจริง (patience 7 รอบ, min_delta 0.001 — เลขเดียวกับ config ของ FedAvg ในรายงาน) รันจบแล้วได้ `fl_round_results.json` กับ `final_model.pt`. เดิมตั้งไว้แค่ 20 รอบ/batch 64 เพื่อให้จบไวสำหรับโชว์สดในห้อง ถ้าจะโชว์สดจริงให้ลด `num-server-rounds` ใน `pyproject.toml` กลับลงมา ไม่งั้น 100 รอบใช้เวลานานกว่ามาก
 
 ### 2. ทดสอบโมเดลที่ shipped มาแล้ว (`predict.py`)
 

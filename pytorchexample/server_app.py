@@ -16,8 +16,8 @@ _round_results: list[dict] = []
 _best_acc: float = 0.0
 _patience_counter: int = 0
 _last_arrays: ArrayRecord | None = None  # most recent model, kept so an early stop can still save it
-EARLY_STOP_PATIENCE: int = 3   # stop if no improvement for this many consecutive rounds
-EARLY_STOP_MIN_DELTA: float = 0.002  # minimum improvement to reset patience
+EARLY_STOP_PATIENCE: int = 7   # stop if no improvement for this many consecutive rounds
+EARLY_STOP_MIN_DELTA: float = 0.001  # minimum improvement to reset patience
 
 
 class _EarlyStop(Exception):

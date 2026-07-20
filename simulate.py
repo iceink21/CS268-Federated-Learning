@@ -27,7 +27,7 @@ APP_DIR = str(Path(__file__).parent.resolve())
 
 NUM_CLIENTS = 5
 DEMO_OVERRIDES = {
-    "num-server-rounds": 20,
+    "num-server-rounds": 100,
 }
 
 
