@@ -102,7 +102,7 @@ def global_evaluate(server_round: int, arrays: ArrayRecord) -> MetricRecord:
     _round_results.append({
         "round": server_round,
         "test_loss": round(test_loss, 4),
-        "acc_pct": round(test_acc * 100, 4),
+        "acc_pct": round(test_acc * 100, 2),
     })
 
     if early_stop:
