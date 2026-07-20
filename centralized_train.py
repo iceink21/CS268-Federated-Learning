@@ -20,7 +20,7 @@ MEAN, STD = (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
 train_tf = Compose([
     RandomCrop(32, padding=4),
     RandomHorizontalFlip(),
-    RandomRotation(10),
+    RandomRotation(15),
     ColorJitter(brightness=0.2, contrast=0.2),
     ToTensor(),
     Normalize(MEAN, STD),
@@ -53,8 +53,8 @@ def main():
     MAX_EPOCHS = 100
     PATIENCE   = 7
     MIN_DELTA  = 0.001
-    LR         = 0.1
-    BATCH      = 128
+    LR         = 0.05
+    BATCH      = 64
     device     = torch.device("cpu")
 
     print(f"Centralized CNN | max_epochs={MAX_EPOCHS} patience={PATIENCE} lr={LR}", flush=True)
@@ -67,7 +67,7 @@ def main():
         ds["test"].with_transform(apply_te),  batch_size=256, collate_fn=collate)
 
     model     = CNN().to(device)
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
     optimizer = torch.optim.SGD(model.parameters(), lr=LR, momentum=0.9, weight_decay=5e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=MAX_EPOCHS)
 

@@ -3,7 +3,7 @@ __pycache__/
 .DS_Store
 .venv/
 
-# Regenerable training checkpoints (rerun train.py / simulate.py to get these back)
+# Regenerable training checkpoints (rerun simulate.py to get these back)
 final_model.pt
 fl_trained_model.pt
 
