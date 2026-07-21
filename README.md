@@ -93,18 +93,15 @@ Here's a quick rundown of what each file does:
 
 ## Installation
 
-You'll need Python 3.9 or later (I used 3.13.2), a bit of free space (~1 GB), and a network connection to download CIFAR-10 the first time. After that it's cached and you don't need to be online again.
+You need Python 3.9+ (I used 3.13.2), about 1 GB of free space, and internet access the first time you run it, to download CIFAR-10. After that it's cached, so you can go offline.
 
 ```bash
-# create and activate a virtual environment
 python3 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-
-# install dependencies
+source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -e .
 ```
 
-The main pinned versions in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`
+That's it, three commands and you're set. Dependencies are pinned in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`.
 
 ## How to use
 
