@@ -1,70 +1,70 @@
-# Federated Learning บน CIFAR-10 — Flower + PyTorch
+# Federated Learning on CIFAR-10 (Flower + PyTorch)
 
-โปรเจกต์นี้ทำส่ง วิชา คต 268 ปัญญาประดิษฐ์ ครับ หัวข้อคือ Federated Learning (FL) — เทรนโมเดลจากหลายเครื่องพร้อมกันโดยที่ข้อมูลดิบไม่ต้องหลุดออกจากเครื่องไหนเลย
+This is my project for CS 268 Artificial Intelligence. The topic is Federated Learning (FL): training a model across many machines at once without any of the raw data ever leaving a single machine.
 
-จุดเริ่มต้นคือตัวอย่าง `quickstart-pytorch` ของ [Flower](https://flower.ai) แต่ผมเอามาปรับต่อพอสมควร — implement FedAvg บน Flower framework โดยตรง มีสคริปต์พยากรณ์ที่รันแบบออฟไลน์ได้ และกลไก early stopping เพื่อเอาไปโชว์สดในห้องได้โดยไม่ต้องพึ่งเน็ตกลางคาบ
+The starting point was Flower's [`quickstart-pytorch`](https://flower.ai) example, but I extended it quite a bit. I implemented FedAvg directly on the Flower framework, added a prediction script that runs fully offline, and built in an early-stopping mechanism so I can demo it live in class without depending on the network mid-lecture.
 
-> **รายวิชา:** คต 268 — ปัญญาประดิษฐ์
-> **หัวข้อ:** Federated Learning — การเรียนรู้แบบกระจายที่รักษาความเป็นส่วนตัว
-> **โปรเจกต์ต้นทาง:** [`adap/flower` — quickstart-pytorch](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) (Apache-2.0)
-
----
-
-## สารบัญ
-
-- [โปรเจกต์นี้ทำอะไร](#โปรเจกต์นี้ทำอะไร)
-- [โครงสร้างโปรเจกต์](#โครงสร้างโปรเจกต์)
-- [สถาปัตยกรรมโมเดล](#สถาปัตยกรรมโมเดล)
-- [ภาพรวมโค้ดฝั่ง Federated](#ภาพรวมโค้ดฝั่ง-federated)
-- [การติดตั้ง](#การติดตั้ง)
-- [วิธีใช้งาน](#วิธีใช้งาน)
-- [ผลการทดลอง](#ผลการทดลอง)
-- [FedAvg ทำงานยังไง](#fedavg-ทำงานยังไง)
-- [เรื่องที่อยากเตือนไว้ก่อน](#เรื่องที่อยากเตือนไว้ก่อน)
-- [เครดิต](#เครดิต)
+> **Course:** CS 268, Artificial Intelligence
+> **Topic:** Federated Learning, privacy-preserving distributed learning
+> **Base project:** [adap/flower's quickstart-pytorch example](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) (Apache-2.0)
 
 ---
 
-## โปรเจกต์นี้ทำอะไร
+## Table of Contents
 
-ไอเดียของ Federated Learning คือ แทนที่จะเอาข้อมูลทุกคนมารวมไว้ที่เดียวแล้วเทรน เราส่ง "โมเดล" ไปหาข้อมูลแทน แต่ละไคลเอนต์ (ในที่นี้คือจำลองขึ้นมา ไม่ใช่เครื่องจริง) เทรนบนข้อมูลของตัวเอง แล้วส่งกลับมาแค่ "น้ำหนักที่เปลี่ยนไป" ไม่ใช่ข้อมูลดิบ
+- [What this project does](#what-this-project-does)
+- [Project structure](#project-structure)
+- [Model architecture](#model-architecture)
+- [Federated code overview](#federated-code-overview)
+- [Installation](#installation)
+- [How to use](#how-to-use)
+- [Experimental results](#experimental-results)
+- [How FedAvg works](#how-fedavg-works)
+- [Things to know before you start](#things-to-know-before-you-start)
+- [Credits](#credits)
 
-คร่าว ๆ ต่อรอบคือ:
+---
 
-1. เซิร์ฟเวอร์ส่งน้ำหนักโมเดลปัจจุบันไปให้ไคลเอนต์
-2. ไคลเอนต์เทรนไม่กี่ epoch บนข้อมูลของตัวเอง
-3. ส่งน้ำหนักที่อัปเดตแล้วกลับมา (ข้อมูลดิบไม่ไปไหน)
-4. เซิร์ฟเวอร์เฉลี่ยน้ำหนักถ่วงตามจำนวนตัวอย่างของแต่ละคน (นี่แหละ FedAvg)
-5. ทำซ้ำจนกว่าจะพอใจ หรือ early stop
+## What this project does
 
-เส้นทางเดโมในรีโปนี้คือ `simulate.py` ที่ใช้ Flower framework จริง ๆ เอา `ClientApp`/`ServerApp` กับ strategy `FedAvg` มาผูกกันแล้วรันในหน่วยความจำ ไว้โชว์สดในห้องให้เห็นว่ากลไก FL ทำงานได้จริง
+The idea behind Federated Learning is that instead of gathering everyone's data into one place and training there, we send the "model" to the data instead. Each client (here they're simulated, not real machines) trains on its own data, then sends back only "how the weights changed." Never the raw data.
 
-## โครงสร้างโปรเจกต์
+Roughly, each round looks like this:
+
+1. The server sends the current model weights to the clients
+2. Each client trains for a few epochs on its own data
+3. It sends the updated weights back (raw data stays put)
+4. The server averages the weights, weighted by how many samples each client has (that's FedAvg)
+5. Repeat until you're satisfied, or until early stopping kicks in
+
+The demo path in this repo is `simulate.py`, which uses the real Flower framework. It wires `ClientApp`/`ServerApp` together with the `FedAvg` strategy and runs it in memory, so I can show live in class that the FL mechanism actually works.
+
+## Project structure
 
 ```
 CS268-Federated-Learning/
-├── pytorchexample/            # โค้ด Flower app จริง ๆ (simulate.py เรียกใช้)
+├── pytorchexample/            # the real Flower app code (called by simulate.py)
 │   ├── __init__.py
-│   ├── task.py                 # นิยามโมเดล + โหลดข้อมูล + train()/test()
-│   ├── client_app.py           # ฝั่งไคลเอนต์: เทรน/ประเมินผล
-│   └── server_app.py           # ฝั่งเซิร์ฟเวอร์: FedAvg, early stopping, เซฟผลลัพธ์
-├── simulate.py                 # รันเดโมแบบ Flower จริง (in-process)
-├── simulate_quick.py           # เวอร์ชันย่อของ simulate.py
-├── predict.py                  # โหลด best_fl_model.pt มาทดสอบ (โชว์ 20 ภาพ)
-├── predict_demo.py             # เดโมพยากรณ์เต็มรูปแบบ มีเมนูให้เลือก
-├── centralized_train.py        # เบสไลน์แบบเทรนรวมศูนย์ ไว้เทียบกับ FL
+│   ├── task.py                 # model definition + data loading + train()/test()
+│   ├── client_app.py           # client side: train/evaluate
+│   └── server_app.py           # server side: FedAvg, early stopping, saving results
+├── simulate.py                 # runs the real Flower demo (in-process)
+├── simulate_quick.py           # a shortened version of simulate.py
+├── predict.py                  # loads best_fl_model.pt for testing (shows 20 images)
+├── predict_demo.py             # full-featured prediction demo with a menu
+├── centralized_train.py        # centralized training baseline, for comparison with FL
 ├── pyproject.toml              # dependencies + config
-├── fl_round_results.json       # log ผลรัน Flower-native
-├── best_fl_model.pt            # โมเดลที่เทรนไว้แล้ว ~91% — มากับ repo เลย ไม่ต้องเทรนใหม่
-├── demo_images/                # โฟลเดอร์ว่าง เอาไว้วางรูปของคุณเองมาลองทาย
-├── *.png                       # ภาพผลพยากรณ์ที่เก็บไว้ดูย้อนหลัง
-└── LICENSE                      # Apache-2.0 สืบทอดจาก adap/flower
+├── fl_round_results.json       # log of the Flower-native run
+├── best_fl_model.pt            # pre-trained model ~91%, ships with the repo, no retraining needed
+├── demo_images/                # empty folder for dropping in your own images to classify
+├── *.png                       # saved prediction result images for later reference
+└── LICENSE                      # Apache-2.0 inherited from adap/flower
 ```
 
 
-## สถาปัตยกรรมโมเดล
+## Model architecture
 
-`pytorchexample/task.py::Net` เป็น CNN สไตล์ VGG เล็ก ๆ ที่ตั้งใจเลือกให้เหมือนกับเบสไลน์ centralized เพื่อให้เทียบผลกันได้แบบยุติธรรม ไม่ใช่เอาโมเดลคนละขนาดมาเทียบกัน:
+`pytorchexample/task.py::Net` is a small VGG-style CNN, deliberately chosen to match the centralized baseline so the comparison is fair. I'm not pitting models of different sizes against each other:
 
 ```
 Input (3×32×32)
@@ -75,42 +75,42 @@ Input (3×32×32)
  → Dropout(0.5) → Linear(512→10)
 ```
 
-เทรนด้วย SGD (momentum 0.9, weight decay 5e-4) + normalize ตาม mean/std ของ CIFAR-10 + augment ด้วย random crop กับ horizontal flip ตอนเทรน
+Trained with SGD (momentum 0.9, weight decay 5e-4) plus normalization using CIFAR-10's mean/std, and augmentation with random crop and horizontal flip during training.
 
-## ภาพรวมโค้ดฝั่ง Federated
+## Federated code overview
 
-เกริ่นก่อนว่า Flower (`flwr`) คืออะไร — เป็นเฟรมเวิร์ก open-source สำหรับทำ Federated Learning โดยเฉพาะ ไม่ผูกกับ ML library ตัวไหนตัวหนึ่ง จะเอาไปใช้กับ PyTorch, TensorFlow, JAX หรือ scikit-learn ก็ได้หมด สถาปัตยกรรมหลักแบ่งเป็นสองฝั่ง — `ServerApp` (คุมรอบการเทรน คอยรับน้ำหนักมาเฉลี่ย) กับ `ClientApp` (เทรนบนข้อมูลของตัวเอง) ซึ่งตรงกับ `server_app.py`/`client_app.py` ในโปรเจกต์นี้เป๊ะ ๆ ส่วนวิธีเฉลี่ยน้ำหนักก็แยกเป็น abstraction ต่างหากเรียกว่า `Strategy` — ในนี้ใช้ `FedAvg` ที่ Flower มีให้พร้อมใช้เลย (ผ่าน `strategy.FedAvg` ใน `server_app.py`) และ Flower รองรับทั้งโหมดจำลอง (หลายไคลเอนต์บนเครื่องเดียว อย่างที่โปรเจกต์นี้ใช้ผ่าน `_run_simulation()`) กับโหมดจริงที่กระจายไปหลายเครื่อง
+First, a quick intro to what Flower (`flwr`) is. It's an open-source framework built specifically for Federated Learning, not tied to any one ML library. You can use it with PyTorch, TensorFlow, JAX, or scikit-learn all the same. The core architecture splits into two sides: `ServerApp` (drives the training rounds, receives weights and averages them) and `ClientApp` (trains on its own data). These map exactly onto `server_app.py`/`client_app.py` in this project. The way weights get averaged is factored out into a separate abstraction called a `Strategy`. Here I use `FedAvg`, which Flower provides out of the box (via `strategy.FedAvg` in `server_app.py`). Flower supports both a simulation mode (many clients on one machine, which is what this project uses via `_run_simulation()`) and a real mode distributed across many machines.
 
-ไล่คร่าว ๆ ว่าไฟล์ไหนทำหน้าที่อะไร:
+Here's a quick rundown of what each file does:
 
-| ไฟล์ | หน้าที่ |
+| File | Role |
 |---|---|
-| `pytorchexample/task.py` | นิยาม `Net` (โมเดล) + โหลด/แบ่งข้อมูล CIFAR-10 ให้แต่ละไคลเอนต์ + ฟังก์ชัน `train()`/`test()` ที่ทั้งฝั่งไคลเอนต์และเซิร์ฟเวอร์เรียกใช้ร่วมกัน |
-| `pytorchexample/client_app.py` | `ClientApp` ของ Flower — นิยามว่าไคลเอนต์แต่ละตัวทำอะไรต่อรอบ: รับน้ำหนักจากเซิร์ฟเวอร์ → เทรนบนข้อมูลตัวเอง (`task.train()`) → ส่งน้ำหนักใหม่ + จำนวนตัวอย่าง (`num-examples`) กลับไป |
-| `pytorchexample/server_app.py` | `ServerApp` ของ Flower — ตั้ง strategy เป็น `FedAvg`, รวบรวม/เฉลี่ยน้ำหนักจากทุกไคลเอนต์, เช็ก early stopping, เซฟผลลัพธ์ + โมเดลสุดท้าย |
-| `simulate.py` | ตัวประกอบร่าง — เอา `ClientApp`/`ServerApp` ข้างบนมาผูกกันแล้วเรียก `_run_simulation()` ของ Flower ตรง ๆ (in-process, ไม่ผ่าน `flwr run`) |
+| `pytorchexample/task.py` | Defines `Net` (the model), loads/splits CIFAR-10 for each client, and the `train()`/`test()` functions shared by both client and server |
+| `pytorchexample/client_app.py` | Flower's `ClientApp`. Defines what each client does per round: receive weights from the server, train on its own data (`task.train()`), send back new weights plus a sample count (`num-examples`) |
+| `pytorchexample/server_app.py` | Flower's `ServerApp`. Sets the strategy to `FedAvg`, collects/averages weights from all clients, checks early stopping, saves results and the final model |
+| `simulate.py` | Glue code that takes the `ClientApp`/`ServerApp` above, wires them together, and calls Flower's `_run_simulation()` directly (in-process, not via `flwr run`) |
 
 
-## การติดตั้ง
+## Installation
 
-ต้องมี Python 3.9 ขึ้นไป (ผมใช้ 3.13.2 ตอนทำ), พื้นที่ว่างสักหน่อย (~1 GB) และเน็ตสำหรับดาวน์โหลด CIFAR-10 ครั้งแรก — หลังจากนั้นมันแคชไว้แล้วไม่ต้องต่อเน็ตอีก
+You'll need Python 3.9 or later (I used 3.13.2), a bit of free space (~1 GB), and a network connection to download CIFAR-10 the first time. After that it's cached and you don't need to be online again.
 
 ```bash
-# สร้างและเปิด virtual environment
+# create and activate a virtual environment
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-# ติดตั้ง dependencies
+# install dependencies
 pip install -e .
 ```
 
-เวอร์ชันหลัก ๆ ที่ผูกไว้ใน `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`
+The main pinned versions in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`
 
-## วิธีใช้งาน
+## How to use
 
-### 1. รันเดโม FL แบบ Flower จริง (`simulate.py`)
+### 1. Run the real Flower FL demo (`simulate.py`)
 
-ตัวนี้เรียก `_run_simulation()` ของ Flower ตรง ๆ แบบ in-process แทนที่จะใช้ `flwr run .` (ซึ่งใช้ไม่ได้บน Python 3.13 ที่ผมใช้ — SuperNode ค้างที่ `pending` ไม่ขยับ ลองแก้อยู่นานพอสมควรก็เลยข้ามไปทางนี้แทน)
+This calls Flower's `_run_simulation()` directly, in-process, instead of using `flwr run .` (which doesn't work on the Python 3.13 I'm on: the SuperNode gets stuck at `pending` and never moves. I spent quite a while trying to fix it and eventually went this route instead).
 
 ```bash
 source .venv/bin/activate
@@ -118,49 +118,49 @@ cd CS268-Federated-Learning
 python simulate.py
 ```
 
-จำลอง 5 ไคลเอนต์ (ปรับได้ที่ `NUM_CLIENTS` ใน `simulate.py`), ค่าเริ่มต้นตอนนี้คือ max 100 รอบ, batch size 128 ปรับใน `pyproject.toml` ส่วน `[tool.flwr.app.config]` ได้เลย มี early stopping ที่หยุดจริง (patience 7 รอบ, min_delta 0.001 — เลขเดียวกับ config ของ FedAvg ในรายงาน) รันจบแล้วได้ `fl_round_results.json` กับ `final_model.pt`. เดิมตั้งไว้แค่ 20 รอบ/batch 64 เพื่อให้จบไวสำหรับโชว์สดในห้อง ถ้าจะโชว์สดจริงให้ลด `num-server-rounds` ใน `pyproject.toml` กลับลงมา ไม่งั้น 100 รอบใช้เวลานานกว่ามาก
+It simulates 5 clients (adjustable via `NUM_CLIENTS` in `simulate.py`). The current default is max 100 rounds, batch size 128, which you can tune in the `[tool.flwr.app.config]` section of `pyproject.toml`. There's real early stopping (patience 7 rounds, min_delta 0.001, the same numbers as the FedAvg config in the report). When it finishes you get `fl_round_results.json` and `final_model.pt`. It was originally set to just 20 rounds / batch 64 so it would finish quickly for a live in-class demo, so if you want to demo live, drop `num-server-rounds` in `pyproject.toml` back down. Otherwise 100 rounds takes much longer.
 
-### 2. ทดสอบโมเดลที่ shipped มาแล้ว (`predict.py`)
+### 2. Test the shipped model (`predict.py`)
 
-`predict.py` โหลด `best_fl_model.pt` (โมเดลที่ commit มาพร้อม repo) มาทดสอบกับภาพจาก CIFAR-10 test set แล้วโชว์ตารางทายถูก/ผิด — ไม่ต้องเทรนใหม่ รันได้เลย
+`predict.py` loads `best_fl_model.pt` (the model committed with the repo) and tests it on images from the CIFAR-10 test set, then shows a correct/incorrect prediction table. No retraining, just run it.
 
 ```bash
 source .venv/bin/activate
 cd CS268-Federated-Learning
 
 python predict.py
-# → โชว์ตารางทายถูก/ผิด เซฟภาพ prediction_demo.png
+# → shows the correct/incorrect table, saves the image prediction_demo.png
 ```
 
-เรื่องอื่น ๆ ที่ควรรู้:
-- ตั้ง `HF_HUB_OFFLINE=1` กับ `HF_DATASETS_OFFLINE=1` ไว้ในสคริปต์แล้ว พอ CIFAR-10 ถูกแคชครั้งแรก รันซ้ำจะไม่แตะเน็ตอีกเลย
-- เลือกอุปกรณ์ให้อัตโนมัติ: MPS (ถ้าใช้ Mac) > CUDA > CPU
-- ทุกอย่าง seed ไว้หมด รันกี่ครั้งผลก็เหมือนเดิม
+A few other things worth knowing:
+- `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1` are already set in the script, so once CIFAR-10 is cached the first time, re-runs never touch the network again
+- The device is picked automatically: MPS (on Mac) > CUDA > CPU
+- Everything is seeded, so results are identical no matter how many times you run it
 
-### 3. เดโมพยากรณ์แบบเต็ม (`predict_demo.py`)
+### 3. Full prediction demo (`predict_demo.py`)
 
-อันนี้ทำเป็นเมนูให้เลือกเลย ใช้โมเดลตัวเดียวกับ `predict.py` (`best_fl_model.pt`)
+This one has a menu to choose from, using the same model as `predict.py` (`best_fl_model.pt`).
 
 ```bash
 source .venv/bin/activate
 cd CS268-Federated-Learning
-python predict_demo.py          # เปิดเมนู
-python predict_demo.py 3        # หรือข้ามเมนู สั่งโหมดที่ต้องการเลย (1=A, 2=B, 3=ทั้งคู่, 4=สุ่มตัวอย่าง)
+python predict_demo.py          # opens the menu
+python predict_demo.py 3        # or skip the menu and go straight to a mode (1=A, 2=B, 3=both, 4=random sample)
 ```
 
-- **Part A** — accuracy จริงบน CIFAR-10 test set เต็มชุด 10,000 ภาพ (ตัวเลข ~91% ที่อยู่ในรายงาน มาจากโมเดลตัวนี้)
-- **Part B** — อยากลองทายรูปของตัวเองก็วางไฟล์ `.jpg`/`.png` ลงใน `demo_images/` (โฟลเดอร์ว่างที่เตรียมไว้ให้แล้ว) แล้วรันใหม่ ถ้าโฟลเดอร์ว่างมันจะข้ามให้เองพร้อมบอกวิธีใช้
+- Part A: real accuracy on the full 10,000-image CIFAR-10 test set (the ~91% figure in the report comes from this model)
+- Part B: if you want to try classifying your own images, drop `.jpg`/`.png` files into `demo_images/` (the empty folder prepared for you) and re-run. If the folder is empty it skips this part automatically and tells you how to use it
 
-### สคริปต์อื่น ๆ ที่แถมมาด้วย
+### Other scripts that come along for the ride
 
-| สคริปต์ | ทำอะไร |
+| Script | What it does |
 |---|---|
-| `centralized_train.py` | เบสไลน์ไม่กระจาย เทรนโมเดลเดียวบนข้อมูลเต็มชุด ไว้เทียบกับ FL |
-| `simulate_quick.py` | ย่อรอบของ `simulate.py` ไว้เช็คเร็ว ๆ ว่าโค้ดยังรันได้ |
+| `centralized_train.py` | Non-distributed baseline. Trains a single model on the full dataset, for comparison with FL |
+| `simulate_quick.py` | A shortened-round version of `simulate.py` for a quick check that the code still runs |
 
-## ผลการทดลอง
+## Experimental results
 
-| รอบ | Acc | รอบ | Acc | รอบ | Acc | รอบ | Acc | รอบ | Acc | รอบ | Acc | รอบ | Acc | รอบ | Acc |
+| Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | 10.00 | 9 | 71.34 | 17 | 82.50 | 25 | 86.38 | 33 | 87.86 | 41 | 89.91 | 49 | 90.15 | **57** | **91.18** |
 | 2 | 25.31 | 10 | 73.33 | 18 | 83.86 | 26 | 86.58 | 34 | 88.52 | 42 | 89.44 | 50 | 90.13 | 58 | 90.86 |
@@ -171,26 +171,26 @@ python predict_demo.py 3        # หรือข้ามเมนู สั่
 | 7 | 65.79 | 15 | 80.11 | 23 | 85.62 | 31 | 87.49 | 39 | 89.47 | 47 | 89.67 | 55 | 90.72 | 63 | 91.03 |
 | 8 | 67.19 | 16 | 81.74 | 24 | 86.68 | 32 | 87.90 | 40 | 89.74 | 48 | 90.49 | 56 | 90.76 | 64 | 91.07 |
 
-Early stopping (patience=7) trigger ที่รอบ 64 เพราะ 91.18% ที่รอบ 57 ไม่ถูกแซงต่อเนื่อง 7 รอบ (58–64)
+Early stopping (patience=7) triggered at round 64 because the 91.18% at round 57 wasn't beaten for 7 consecutive rounds (58 to 64).
 
-## FedAvg ทำงานยังไง
+## How FedAvg works
 
-ในแต่ละรอบ ต่อไคลเอนต์แต่ละราย (สมมติมี `K` ราย):
+In each round, for every client (say there are `K` of them):
 
-1. รับน้ำหนักปัจจุบัน `w_t` จากเซิร์ฟเวอร์
-2. เทรนบนข้อมูลตัวเอง `E` epoch → ได้ `w_t^k`
-3. เซิร์ฟเวอร์เอาน้ำหนักทุกคนมาเฉลี่ยแบบถ่วงน้ำหนัก:
+1. Receive the current weights `w_t` from the server
+2. Train on its own data for `E` epochs, getting `w_t^k`
+3. The server takes everyone's weights and averages them, weighted:
 
 ```
 w_(t+1) = Σ_k ( n_k / n ) * w_t^k
 ```
 
-`n_k` คือจำนวนตัวอย่างของไคลเอนต์ `k`, `n` คือผลรวมทั้งหมด — นี่คือสิ่งที่ `strategy.FedAvg` ใน `server_app.py` ทำ (ผ่านค่า `num-examples` ที่แต่ละไคลเอนต์รายงานกลับมา) ไม่มี magic อะไรซ่อนอยู่
+`n_k` is the number of samples for client `k`, `n` is the total sum. This is exactly what `strategy.FedAvg` in `server_app.py` does, via the `num-examples` value each client reports back. No magic hidden anywhere.
 
-## เรื่องที่อยากเตือนไว้ก่อน
-- ดาวน์โหลด CIFAR-10 แค่ครั้งแรกที่รันสคริปต์ หลังจากนั้นมีตัวแปร `HF_*_OFFLINE=1` ทำให้รันออฟไลน์ได้เสมอ
-- ไม่มี GPU ก็รันได้ สคริปต์เลือกอุปกรณ์ให้อัตโนมัติ
+## Things to know before you start
+- CIFAR-10 is downloaded only on the first run of the script; after that the `HF_*_OFFLINE=1` variables let it always run offline
+- No GPU needed. The script picks the device automatically
 
-## เครดิต
+## Credits
 
-ฐานของโปรเจกต์ (`pytorchexample/` และโครงตัวอย่างเดิม) มาจาก `quickstart-pytorch` ของ [`adap/flower`](https://github.com/adap/flower) ภายใต้ Apache-2.0 (ดู `LICENSE`) ส่วน early stopping, การประกอบร่าง `_run_simulation()` ให้รัน in-process, และเครื่องมือพยากรณ์/แสดงผลทั้งหมด ผมเขียนต่อยอดขึ้นมาเองสำหรับงานวิชานี้ ส่วน FedAvg ที่เขียนเองล้วน ๆ 
+The base of this project (`pytorchexample/` and the original example skeleton) comes from `quickstart-pytorch` in [`adap/flower`](https://github.com/adap/flower) under Apache-2.0 (see `LICENSE`). The early stopping, the glue that makes `_run_simulation()` run in-process, and all the prediction/visualization tooling I built on top myself for this course project. FedAvg itself uses Flower's built-in `strategy.FedAvg` directly (see `server_app.py`) rather than a from-scratch reimplementation.
