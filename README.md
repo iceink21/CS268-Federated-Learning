@@ -96,12 +96,14 @@ Here's a quick rundown of what each file does:
 You need Python 3.9+ (I used 3.13.2), about 1 GB of free space, and internet access the first time you run it, to download CIFAR-10. After that it's cached, so you can go offline.
 
 ```bash
+git clone https://github.com/iceink21/CS268-Federated-Learning.git
+cd CS268-Federated-Learning
 python3 -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -e .
 ```
 
-That's it, three commands and you're set. Dependencies are pinned in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`.
+That's it, five commands and you're set. Dependencies are pinned in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`.
 
 ## How to use
 
