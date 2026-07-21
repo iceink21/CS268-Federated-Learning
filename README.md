@@ -188,8 +188,6 @@ w_(t+1) = Σ_k ( n_k / n ) * w_t^k
 
 ## Things to know before you start
 - CIFAR-10 is downloaded only on the first run of the script; after that the `HF_*_OFFLINE=1` variables let it always run offline
-- No GPU needed. The script picks the device automatically
-
 ## Credits
 
 The base of this project (`pytorchexample/` and the original example skeleton) comes from `quickstart-pytorch` in [`adap/flower`](https://github.com/adap/flower) under Apache-2.0 (see `LICENSE`). The early stopping, the glue that makes `_run_simulation()` run in-process, and all the prediction/visualization tooling I built on top myself for this course project. FedAvg itself uses Flower's built-in `strategy.FedAvg` directly (see `server_app.py`) rather than a from-scratch reimplementation.
