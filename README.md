@@ -93,7 +93,7 @@ Here's a quick rundown of what each file does:
 
 ## Installation
 
-You need Python 3.9+ (I used 3.13.2), about 1 GB of free space, and internet access the first time you run it, to download CIFAR-10. After that it's cached, so you can go offline.
+You need Python 3.9+, about 1 GB of free space, and internet access the first time you run it, to download CIFAR-10. After that it's cached, so you can go offline.
 
 ```bash
 git clone https://github.com/iceink21/CS268-Federated-Learning.git
