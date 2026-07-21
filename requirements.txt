@@ -1,0 +1,11 @@
+# CS268 Federated Learning demo — pinned to the working flower-venv (Python 3.13.2)
+# Install:  python -m pip install -r requirements.txt
+# Note: this project uses gRPC transport (grpcio) via Flower simulation — NOT websockets.
+
+flwr[simulation]==1.31.0
+flwr-datasets[vision]==0.6.0
+datasets==4.8.5
+torch==2.8.0
+torchvision==0.23.0
+matplotlib==3.11.0
+pillow==12.2.0
