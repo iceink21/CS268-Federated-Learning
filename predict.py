@@ -1,192 +1,176 @@
-"""
-PREDICT -- load the FedAvg-trained model and TEST it on real CIFAR-10 images.
+"""Load the shipped federated checkpoint and predict CIFAR-10 test images."""
 
-Loads `best_fl_model.pt` (the trained 6-conv VGG shipped in this repo),
-pulls a handful of held-out test images, runs the model, and shows
-predicted class vs. true label for each. This is the "how I test my
-model" half of the live demo.
+from __future__ import annotations
 
-RUN:
-    source .venv/bin/activate      # or your own virtualenv
-    cd CS268-Federated-Learning
-    python predict.py
-
-Notes:
-- Uses the HuggingFace-cached CIFAR-10 ("uoft-cs/cifar10"). No download.
-- Auto-selects device: MPS > CUDA > CPU. Seeded so the sampled images are stable.
-- If matplotlib is available, also saves a labelled grid to prediction_demo.png
-  (NEW file -- does not overwrite prediction_samples.png). Headless-safe.
-"""
-
+import argparse
 import os
-
-# Offline guard -- must be set BEFORE importing `datasets`.
-os.environ["HF_HUB_OFFLINE"] = "1"
-os.environ["HF_DATASETS_OFFLINE"] = "1"
-
 import random
 import sys
+from pathlib import Path
 
-import torch
-import torch.nn as nn
+
+def _offline_requested(argv: list[str]) -> bool:
+    env_value = os.getenv("FL_OFFLINE", "").strip().lower()
+    return "--offline" in argv or env_value in {"1", "true", "yes", "on"}
+
+
+# Hugging Face reads these variables during import and dataset loading.
+OFFLINE = _offline_requested(sys.argv[1:])
+if OFFLINE:
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["HF_DATASETS_OFFLINE"] = "1"
+
 import datasets
-datasets.logging.set_verbosity_error()  # quiet the noisy warnings for a clean stage
+import torch
 from datasets import load_dataset
 from torchvision.transforms import Compose, Normalize, ToTensor
 
-# ---------------------------------------------------------------------------
-# Config -- must match the FedAvg training config so the saved weights load and inputs align
-# ---------------------------------------------------------------------------
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_IN = os.path.join(SCRIPT_DIR, "best_fl_model.pt")
-NUM_SHOW = 20            # how many test images to predict & display
+datasets.logging.set_verbosity_error()
+
+from pytorchexample.model import (
+    CIFAR10_CLASSES,
+    CIFAR10_MEAN,
+    CIFAR10_STD,
+    Net,
+    pick_device,
+)
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_MODEL = SCRIPT_DIR / "best_fl_model.pt"
+DEFAULT_OUTPUT = SCRIPT_DIR / "prediction_demo.png"
 SEED = 42
-IMG_OUT = "prediction_demo.png"   # NEW file -- does not touch prediction_samples.png
 
-# CIFAR-10 class names, index-aligned to the integer labels (0..9)
-CLASSES = ["airplane", "automobile", "bird", "cat", "deer",
-           "dog", "frog", "horse", "ship", "truck"]
-
-MEAN, STD = (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
-te_tf = Compose([ToTensor(), Normalize(MEAN, STD)])
+_test_transform = Compose(
+    [ToTensor(), Normalize(CIFAR10_MEAN, CIFAR10_STD)]
+)
 
 
-def apply_te(batch):
-    batch["img"] = [te_tf(x) for x in batch["img"]]
+def _apply_test(batch):
+    batch["img"] = [_test_transform(image) for image in batch["img"]]
     return batch
 
 
-# ---------------------------------------------------------------------------
-# CNN architecture -- must match best_fl_model.pt (the saved state_dict).
-# 6-conv VGG-style: 3 blocks (2 convs each) 64 -> 128 -> 256, then a
-# 4096 -> 512 -> 10 classifier. Conv layers keep their bias.
-# ---------------------------------------------------------------------------
-class CNN(nn.Module):
-    def __init__(self):
-        super().__init__()
-
-        def block(i, o):
-            return nn.Sequential(
-                nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(),
-                nn.Conv2d(o, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(),
-                nn.MaxPool2d(2))
-
-        self.features = nn.Sequential(block(3, 64), block(64, 128), block(128, 256))
-        self.classifier = nn.Sequential(
-            nn.Flatten(), nn.Dropout(0.5),
-            nn.Linear(256 * 4 * 4, 512), nn.ReLU(), nn.Dropout(0.5),
-            nn.Linear(512, 10))
-
-    def forward(self, x):
-        return self.classifier(self.features(x))
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Predict a reproducible sample from the CIFAR-10 test set."
+    )
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--num-images", type=int, default=20)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument(
+        "--device", choices=("auto", "cpu", "cuda", "mps"), default="auto"
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="require CIFAR-10 to already exist in the local Hugging Face cache",
+    )
+    return parser
 
 
-def pick_device():
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+def load_cifar10_test():
+    try:
+        return load_dataset("uoft-cs/cifar10", split="test")
+    except Exception as exc:
+        if OFFLINE:
+            raise SystemExit(
+                "CIFAR-10 is not available in the local cache. Run `python predict.py` "
+                "once with internet access, then retry with `--offline`."
+            ) from exc
+        raise SystemExit(
+            "Unable to download/load CIFAR-10. Check the internet connection and retry. "
+            f"Original error: {exc}"
+        ) from exc
 
 
-def save_grid(pil_images, preds, trues):
-    """Optional: save a labelled grid to IMG_OUT. Wrapped by caller in try/except."""
+def save_grid(output: Path, pil_images, predictions, labels) -> None:
     import math
+
     import matplotlib
-    matplotlib.use("Agg")  # headless backend -- no display needed
+
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    n = len(pil_images)
-    cols = min(5, n)
-    rows = math.ceil(n / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.0, rows * 2.3))
-    axes = axes.flatten() if n > 1 else [axes]
+    count = len(pil_images)
+    columns = min(5, count)
+    rows = math.ceil(count / columns)
+    figure, axes = plt.subplots(rows, columns, figsize=(columns * 2.0, rows * 2.3))
+    axes = axes.flatten() if count > 1 else [axes]
 
-    for i, ax in enumerate(axes):
-        if i < n:
-            ax.imshow(pil_images[i])
-            correct_pred = (preds[i] == trues[i])
-            color = "green" if correct_pred else "red"
-            ax.set_title(f"pred: {CLASSES[preds[i]]}\ntrue: {CLASSES[trues[i]]}",
-                         fontsize=8, color=color)
-        ax.axis("off")
+    for index, axis in enumerate(axes):
+        if index < count:
+            prediction = predictions[index]
+            label = labels[index]
+            axis.imshow(pil_images[index])
+            axis.set_title(
+                f"pred: {CIFAR10_CLASSES[prediction]}\n"
+                f"true: {CIFAR10_CLASSES[label]}",
+                fontsize=8,
+                color="green" if prediction == label else "red",
+            )
+        axis.axis("off")
 
-    fig.tight_layout()
-    fig.savefig(IMG_OUT, dpi=120)
-    plt.close(fig)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    figure.tight_layout()
+    figure.savefig(output, dpi=120)
+    plt.close(figure)
 
 
-def main():
-    random.seed(SEED)
-    torch.manual_seed(SEED)
+def main() -> None:
+    args = build_parser().parse_args()
+    if args.num_images <= 0:
+        raise SystemExit("--num-images must be greater than zero")
+    if not args.model.exists():
+        raise SystemExit(
+            f"Model checkpoint not found: {args.model}\n"
+            "Restore best_fl_model.pt or pass --model with another compatible checkpoint."
+        )
 
-    dev = pick_device()
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device = pick_device(args.device)
 
-    # -- Guard: model must exist -------------------------------------------
-    if not os.path.exists(MODEL_IN):
-        print(f"ERROR: '{MODEL_IN}' not found.", file=sys.stderr)
-        print("Either it wasn't cloned with the repo, or you moved it. "
-              "Re-clone the repo, or run simulate.py to train your own model "
-              "and point MODEL_IN at final_model.pt instead.", file=sys.stderr)
-        sys.exit(1)
+    model = Net().to(device)
+    state_dict = torch.load(
+        args.model, map_location=device, weights_only=True
+    )
+    model.load_state_dict(state_dict, strict=True)
+    model.eval()
 
-    # -- Banner ------------------------------------------------------------
-    print("+" + "-" * 68 + "+", flush=True)
-    print("|" + " TESTING THE FEDERATED MODEL ".center(68) + "|", flush=True)
-    print("|" + " predicted class vs. true label on held-out images ".center(68) + "|", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
+    test_dataset = load_cifar10_test()
+    indices = list(range(len(test_dataset)))
+    random.Random(args.seed).shuffle(indices)
+    indices = indices[: min(args.num_images, len(indices))]
 
-    # -- Load the trained global model -------------------------------------
-    model = CNN().to(dev)
-    state = torch.load(MODEL_IN, map_location=dev)
-    model.load_state_dict(state)
-    model.train(False)  # inference mode
-    print(f" Loaded model: {MODEL_IN}  |  device={dev.type}", flush=True)
+    raw = test_dataset.select(indices)
+    pil_images = [raw[index]["img"] for index in range(len(raw))]
+    labels = [raw[index]["label"] for index in range(len(raw))]
+    transformed = raw.with_transform(_apply_test)
+    images = torch.stack(
+        [transformed[index]["img"] for index in range(len(transformed))]
+    ).to(device)
 
-    # -- Pull a handful of held-out test images ----------------------------
-    ds = load_dataset("uoft-cs/cifar10")
-    test_full = ds["test"]
-
-    idx = list(range(len(test_full)))
-    random.Random(SEED).shuffle(idx)
-    idx = idx[:NUM_SHOW]
-
-    # Keep the raw PIL images (for the optional grid) before transforming
-    raw = test_full.select(idx)
-    pil_images = [raw[i]["img"] for i in range(len(raw))]
-    trues = [raw[i]["label"] for i in range(len(raw))]
-
-    # Transform the same rows into normalized tensors for the model
-    tds = raw.with_transform(apply_te)
-    imgs = torch.stack([tds[i]["img"] for i in range(len(tds))]).to(dev)
-
-    # -- Run the model -----------------------------------------------------
     with torch.no_grad():
-        logits = model(imgs)
-        preds = logits.argmax(1).cpu().tolist()
+        predictions = model(images).argmax(dim=1).cpu().tolist()
 
-    # -- Print a clean per-sample table ------------------------------------
-    print("-" * 70, flush=True)
-    print(f" {'#':>2}  {'predicted':<12} {'actual':<12} {'result':<8}", flush=True)
-    print("-" * 70, flush=True)
+    print(f"Loaded {args.model.name} on {device.type}")
+    print("-" * 64)
+    print(f"{'#':>3}  {'prediction':<12} {'actual':<12} result")
+    print("-" * 64)
     correct = 0
-    for i in range(NUM_SHOW):
-        ok = preds[i] == trues[i]
-        correct += int(ok)
-        mark = "OK" if ok else "x  wrong"
-        print(f" {i + 1:>2}  {CLASSES[preds[i]]:<12} {CLASSES[trues[i]]:<12} {mark:<8}", flush=True)
-    print("-" * 70, flush=True)
+    for index, (prediction, label) in enumerate(zip(predictions, labels), start=1):
+        is_correct = prediction == label
+        correct += int(is_correct)
+        print(
+            f"{index:>3}  {CIFAR10_CLASSES[prediction]:<12} "
+            f"{CIFAR10_CLASSES[label]:<12} {'OK' if is_correct else 'wrong'}"
+        )
+    print("-" * 64)
+    print(f"Sample result: {correct}/{len(predictions)} correct")
 
-    acc = correct / NUM_SHOW * 100
-    print(f" Accuracy on these {NUM_SHOW} samples: {correct}/{NUM_SHOW} = {acc:.1f}%", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
-
-    # -- Optional: save a labelled image grid ------------------------------
-    try:
-        save_grid(pil_images, preds, trues)
-        print(f" Saved labelled grid -> {os.path.abspath(IMG_OUT)}", flush=True)
-    except Exception as e:
-        print(f" (matplotlib grid skipped: {e})", flush=True)
+    save_grid(args.output, pil_images, predictions, labels)
+    print(f"Saved prediction grid to {args.output}")
 
 
 if __name__ == "__main__":

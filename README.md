@@ -1,193 +1,328 @@
-# Federated Learning on CIFAR-10 (Flower + PyTorch)
+# Federated Learning on CIFAR-10 with Flower and PyTorch
 
-This is my project for CS 268 Artificial Intelligence. The topic is Federated Learning (FL): training a model across many machines at once without any of the raw data ever leaving a single machine.
+This CS 268 project demonstrates Federated Averaging (FedAvg) on CIFAR-10. Multiple simulated clients train locally on separate IID partitions, Flower aggregates their model updates, and the server evaluates the global model after each round.
 
-The starting point was Flower's [`quickstart-pytorch`](https://flower.ai) example, but I extended it quite a bit. I implemented FedAvg directly on the Flower framework, added a prediction script that runs fully offline, and built in an early-stopping mechanism so I can demo it live in class without depending on the network mid-lecture.
+The repository also includes:
 
-> **Course:** CS 268, Artificial Intelligence
-> **Topic:** Federated Learning, privacy-preserving distributed learning
-> **Base project:** [adap/flower's quickstart-pytorch example](https://github.com/adap/flower/tree/main/examples/quickstart-pytorch) (Apache-2.0)
+- a short installation smoke simulation
+- a full federated experiment with early stopping
+- a shipped checkpoint for prediction without retraining
+- an interactive prediction demo
+- a centralized training baseline
 
----
-
-## Table of Contents
-
-- [What this project does](#what-this-project-does)
-- [Project structure](#project-structure)
-- [Model architecture](#model-architecture)
-- [Federated code overview](#federated-code-overview)
-- [Installation](#installation)
-- [How to use](#how-to-use)
-- [Experimental results](#experimental-results)
-- [How FedAvg works](#how-fedavg-works)
-- [Things to know before you start](#things-to-know-before-you-start)
-- [Credits](#credits)
-
----
-
-## What this project does
-
-The idea behind Federated Learning is that instead of gathering everyone's data into one place and training there, we send the "model" to the data instead. Each client (here they're simulated, not real machines) trains on its own data, then sends back only "how the weights changed." Never the raw data.
-
-Roughly, each round looks like this:
-
-1. The server sends the current model weights to the clients
-2. Each client trains for a few epochs on its own data
-3. It sends the updated weights back (raw data stays put)
-4. The server averages the weights, weighted by how many samples each client has (that's FedAvg)
-5. Repeat until you're satisfied, or until early stopping kicks in
-
-The demo path in this repo is `simulate.py`, which uses the real Flower framework. It wires `ClientApp`/`ServerApp` together with the `FedAvg` strategy and runs it in memory, so I can show live in class that the FL mechanism actually works.
+> Federated learning keeps raw training examples local to each simulated client, but this demo does **not** provide a formal privacy guarantee such as differential privacy or secure aggregation.
 
 ## Project structure
 
-```
+```text
 CS268-Federated-Learning/
-├── pytorchexample/            # the real Flower app code (called by simulate.py)
-│   ├── __init__.py
-│   ├── task.py                 # model definition + data loading + train()/test()
-│   ├── client_app.py           # client side: train/evaluate
-│   └── server_app.py           # server side: FedAvg, early stopping, saving results
-├── simulate.py                 # runs the real Flower demo (in-process)
-├── simulate_quick.py           # a shortened version of simulate.py
-├── predict.py                  # loads best_fl_model.pt for testing (shows 20 images)
-├── predict_demo.py             # full-featured prediction demo with a menu
-├── centralized_train.py        # centralized training baseline, for comparison with FL
-├── pyproject.toml              # dependencies + config
-├── fl_round_results.json       # log of the Flower-native run
-├── best_fl_model.pt            # pre-trained model ~91%, ships with the repo, no retraining needed
-├── demo_images/                # empty folder for dropping in your own images to classify
-├── *.png                       # saved prediction result images for later reference
-└── LICENSE                      # Apache-2.0 inherited from adap/flower
+├── pytorchexample/
+│   ├── model.py              # shared CNN used by training and inference
+│   ├── config.py             # shared runtime defaults and environment overrides
+│   ├── task.py               # CIFAR-10 loading, local train, and evaluation
+│   ├── client_app.py         # Flower ClientApp
+│   ├── server_app.py         # Flower ServerApp, FedAvg, early stopping
+│   └── check_install.py      # dependency/model/checkpoint check
+├── simulate.py               # configurable local Flower simulation
+├── simulate_quick.py         # 2 clients × 1 bounded-data round smoke simulation
+├── predict.py                # predict a fixed CIFAR-10 sample
+├── predict_demo.py           # full test set/custom image demo
+├── centralized_train.py      # centralized comparison experiment
+├── best_fl_model.pt          # shipped federated checkpoint
+├── pyproject.toml            # project metadata and runtime dependencies
+└── requirements.txt          # delegates to pyproject.toml
 ```
 
+## Requirements
 
-## Model architecture
+- Python 3.10, 3.11, 3.12, or 3.13
+- Internet access for installation and the first CIFAR-10 download
+- Several GB of available disk space for PyTorch, Flower/Ray, and dataset caches
+- CPU works everywhere; CUDA and Apple MPS can be selected explicitly where supported
 
-`pytorchexample/task.py::Net` is a small VGG-style CNN, deliberately chosen to match the centralized baseline so the comparison is fair. I'm not pitting models of different sizes against each other:
-
-```
-Input (3×32×32)
- → ConvBlock(3→64)   [Conv-BN-ReLU ×2, MaxPool]   → 16×16
- → ConvBlock(64→128) [Conv-BN-ReLU ×2, MaxPool]   →  8×8
- → ConvBlock(128→256)[Conv-BN-ReLU ×2, MaxPool]   →  4×4
- → Flatten → Dropout(0.5) → Linear(4096→512) → ReLU
- → Dropout(0.5) → Linear(512→10)
-```
-
-Trained with SGD (momentum 0.9, weight decay 5e-4) plus normalization using CIFAR-10's mean/std, and augmentation with random crop and horizontal flip during training.
-
-## Federated code overview
-
-First, a quick intro to what Flower (`flwr`) is. It's an open-source framework built specifically for Federated Learning, not tied to any one ML library. You can use it with PyTorch, TensorFlow, JAX, or scikit-learn all the same. The core architecture splits into two sides: `ServerApp` (drives the training rounds, receives weights and averages them) and `ClientApp` (trains on its own data). These map exactly onto `server_app.py`/`client_app.py` in this project. The way weights get averaged is factored out into a separate abstraction called a `Strategy`. Here I use `FedAvg`, which Flower provides out of the box (via `strategy.FedAvg` in `server_app.py`). Flower supports both a simulation mode (many clients on one machine, which is what this project uses via `_run_simulation()`) and a real mode distributed across many machines.
-
-Here's a quick rundown of what each file does:
-
-| File | Role |
-|---|---|
-| `pytorchexample/task.py` | Defines `Net` (the model), loads/splits CIFAR-10 for each client, and the `train()`/`test()` functions shared by both client and server |
-| `pytorchexample/client_app.py` | Flower's `ClientApp`. Defines what each client does per round: receive weights from the server, train on its own data (`task.train()`), send back new weights plus a sample count (`num-examples`) |
-| `pytorchexample/server_app.py` | Flower's `ServerApp`. Sets the strategy to `FedAvg`, collects/averages weights from all clients, checks early stopping, saves results and the final model |
-| `simulate.py` | Glue code that takes the `ClientApp`/`ServerApp` above, wires them together, and calls Flower's `_run_simulation()` directly (in-process, not via `flwr run`) |
-
+> **Dataset note:** CIFAR-10 is not included in this repository and should not be committed to Git. The first command that needs the dataset downloads it automatically and stores it in the local Hugging Face cache. Later runs reuse that cache, including `--offline` mode.
 
 ## Installation
 
-You need Python 3.9+, about 1 GB of free space, and internet access the first time you run it, to download CIFAR-10. After that it's cached, so you can go offline.
+### macOS or Linux
 
 ```bash
 git clone https://github.com/iceink21/CS268-Federated-Learning.git
 cd CS268-Federated-Learning
+
 python3 -m venv .venv
-source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -e .
+source .venv/bin/activate
+
+python -m pip install --upgrade pip
+python -m pip install -e .
+python -m pytorchexample.check_install
 ```
 
-That's it, five commands and you're set. Dependencies are pinned in `pyproject.toml`: `flwr[simulation]>=1.28.0`, `flwr-datasets[vision]>=0.6.0`, `torch==2.8.0`, `torchvision==0.23.0`.
+### Windows PowerShell
 
-## How to use
+```powershell
+git clone https://github.com/iceink21/CS268-Federated-Learning.git
+Set-Location CS268-Federated-Learning
 
-### 1. Run the real Flower FL demo (`simulate.py`)
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 
-This calls Flower's `_run_simulation()` directly, in-process, instead of using `flwr run .` (which doesn't work on the Python 3.13 I'm on: the SuperNode gets stuck at `pending` and never moves. I spent quite a while trying to fix it and eventually went this route instead).
+python -m pip install --upgrade pip
+python -m pip install -e .
+python -m pytorchexample.check_install
+```
+
+If PowerShell blocks `Activate.ps1`, use Command Prompt instead:
+
+```bat
+.venv\Scripts\activate.bat
+```
+
+`pyproject.toml` is the single source of truth for runtime dependencies. `requirements.txt` only delegates to it, so either of these installs the same project environment:
 
 ```bash
-source .venv/bin/activate
-cd CS268-Federated-Learning
+python -m pip install -e .
+# or
+python -m pip install -r requirements.txt
+```
+
+## Recommended first run
+
+Run the installation check first. It does not download CIFAR-10 or start training:
+
+```bash
+python -m pytorchexample.check_install
+```
+
+Expected final line:
+
+```text
+Installation check passed.
+```
+
+Run the offline unit tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Then run the small Flower smoke simulation:
+
+```bash
+python simulate_quick.py
+```
+
+This uses 2 clients, 1 round, 512 training samples per client, and a 512-image global evaluation subset. The first run downloads CIFAR-10. Successful output files are written to:
+
+```text
+artifacts/
+├── fl_round_results.json
+├── best_model.pt
+└── last_model.pt
+```
+
+The smoke simulation verifies that Flower, Ray, CIFAR-10 loading, client training, server aggregation, evaluation, and checkpoint saving work together. Its accuracy is not meaningful because it uses one round and deliberately small data subsets.
+
+## Run the full federated experiment
+
+```bash
 python simulate.py
 ```
 
-It simulates 5 clients (adjustable via `NUM_CLIENTS` in `simulate.py`). The current default is max 100 rounds, batch size 128, which you can tune in the `[tool.flwr.app.config]` section of `pyproject.toml`. There's real early stopping (patience 7 rounds, min_delta 0.001, the same numbers as the FedAvg config in the report). When it finishes you get `fl_round_results.json` and `final_model.pt`. It was originally set to just 20 rounds / batch 64 so it would finish quickly for a live in-class demo, so if you want to demo live, drop `num-server-rounds` in `pyproject.toml` back down. Otherwise 100 rounds takes much longer.
+Defaults:
 
-### 2. Test the shipped model (`predict.py`)
+- 5 simulated clients
+- maximum 100 rounds
+- 2 local epochs per round
+- batch size 128
+- SGD learning rate 0.05
+- early stopping patience 7
+- CPU execution for predictable multi-process behavior
 
-`predict.py` loads `best_fl_model.pt` (the model committed with the repo) and tests it on images from the CIFAR-10 test set, then shows a correct/incorrect prediction table. No retraining, just run it.
+Useful overrides:
 
 ```bash
-source .venv/bin/activate
-cd CS268-Federated-Learning
+# Smaller experiment
+python simulate.py --clients 3 --rounds 10
 
+# Use automatic device selection inside clients/server
+python simulate.py --device auto
+
+# CUDA example: allocate a fractional GPU resource to each Ray client
+python simulate.py --device cuda --client-gpus 0.2
+
+# Separate output folder
+python simulate.py --rounds 20 --output-dir artifacts/run-20
+
+# Show all options
+python simulate.py --help
+```
+
+The simulation uses Flower's public `run_simulation` API. Runtime arguments are forwarded to the ServerApp and Ray ClientApp workers through project-specific `FL_*` environment variables, so the local Python entry point does not rely on Flower private APIs.
+
+### Training output files
+
+For a normal run, the output directory contains:
+
+- `fl_round_results.json`: per-round test loss, accuracy, best accuracy, patience, and early-stop state
+- `best_model.pt`: the checkpoint from the best global evaluation round
+- `last_model.pt`: the final checkpoint before completion or early stopping
+
+The committed `best_fl_model.pt` is a separate demonstration checkpoint and is not overwritten by training.
+
+## Test the shipped model
+
+The first prediction run downloads CIFAR-10 if it is not cached:
+
+```bash
 python predict.py
-# → shows the correct/incorrect table, saves the image prediction_demo.png
 ```
 
-A few other things worth knowing:
-- `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1` are already set in the script, so once CIFAR-10 is cached the first time, re-runs never touch the network again
-- The device is picked automatically: MPS (on Mac) > CUDA > CPU
-- Everything is seeded, so results are identical no matter how many times you run it
+It prints predictions for 20 reproducibly selected test images and saves `prediction_demo.png`.
 
-### 3. Full prediction demo (`predict_demo.py`)
-
-This one has a menu to choose from, using the same model as `predict.py` (`best_fl_model.pt`).
+After the dataset is cached, force offline mode with:
 
 ```bash
-source .venv/bin/activate
-cd CS268-Federated-Learning
-python predict_demo.py          # opens the menu
-python predict_demo.py 3        # or skip the menu and go straight to a mode (1=A, 2=B, 3=both, 4=random sample)
+python predict.py --offline
+# equivalent:
+FL_OFFLINE=1 python predict.py
 ```
 
-- Part A: real accuracy on the full 10,000-image CIFAR-10 test set (the ~91% figure in the report comes from this model)
-- Part B: if you want to try classifying your own images, drop `.jpg`/`.png` files into `demo_images/` (the empty folder prepared for you) and re-run. If the folder is empty it skips this part automatically and tells you how to use it
+Additional examples:
 
-### Other scripts that come along for the ride
+```bash
+python predict.py --num-images 50
+python predict.py --device cpu
+python predict.py --model artifacts/best_model.pt
+```
 
-| Script | What it does |
-|---|---|
-| `centralized_train.py` | Non-distributed baseline. Trains a single model on the full dataset, for comparison with FL |
-| `simulate_quick.py` | A shortened-round version of `simulate.py` for a quick check that the code still runs |
+If `--offline` is used before CIFAR-10 exists in the local Hugging Face cache, the script exits with instructions instead of a long library traceback.
 
-## Experimental results
+## Interactive prediction demo
 
-| Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc | Round | Acc |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 10.00 | 9 | 71.34 | 17 | 82.50 | 25 | 86.38 | 33 | 87.86 | 41 | 89.91 | 49 | 90.15 | **57** | **91.18** |
-| 2 | 25.31 | 10 | 73.33 | 18 | 83.86 | 26 | 86.58 | 34 | 88.52 | 42 | 89.44 | 50 | 90.13 | 58 | 90.86 |
-| 3 | 39.29 | 11 | 76.54 | 19 | 83.24 | 27 | 86.69 | 35 | 88.77 | 43 | 89.34 | 51 | 90.70 | 59 | 90.20 |
-| 4 | 48.04 | 12 | 77.69 | 20 | 84.90 | 28 | 87.52 | 36 | 88.47 | 44 | 89.79 | 52 | 90.60 | 60 | 91.12 |
-| 5 | 57.52 | 13 | 79.31 | 21 | 85.38 | 29 | 87.84 | 37 | 88.68 | 45 | 89.98 | 53 | 90.35 | 61 | 90.96 |
-| 6 | 63.91 | 14 | 79.72 | 22 | 84.65 | 30 | 87.92 | 38 | 88.89 | 46 | 90.21 | 54 | 90.71 | 62 | 90.79 |
-| 7 | 65.79 | 15 | 80.11 | 23 | 85.62 | 31 | 87.49 | 39 | 89.47 | 47 | 89.67 | 55 | 90.72 | 63 | 91.03 |
-| 8 | 67.19 | 16 | 81.74 | 24 | 86.68 | 32 | 87.90 | 40 | 89.74 | 48 | 90.49 | 56 | 90.76 | 64 | 91.07 |
+```bash
+python predict_demo.py
+```
 
-Early stopping (patience=7) triggered at round 64 because the 91.18% at round 57 wasn't beaten for 7 consecutive rounds (58 to 64).
+Or select a mode directly:
+
+```bash
+python predict_demo.py 1            # full 10,000-image accuracy
+python predict_demo.py 2            # classify images in demo_images/
+python predict_demo.py 3            # modes 1 and 2
+python predict_demo.py 4            # visual 20-image CIFAR-10 sample
+python predict_demo.py 4 --offline  # use the local dataset cache only
+```
+
+For custom images, place JPG, PNG, WEBP, or BMP files in `demo_images/`. CIFAR-10 contains only these classes:
+
+```text
+airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck
+```
+
+Custom internet images are outside the CIFAR-10 training distribution, so confidence scores should be treated as a demonstration rather than a reliability guarantee.
+
+## Centralized baseline
+
+```bash
+python centralized_train.py
+```
+
+A shorter run:
+
+```bash
+python centralized_train.py --epochs 10 --output-dir artifacts/centralized-10
+```
+
+The centralized script imports the same `Net` class as federated training and prediction, preventing model/checkpoint schema drift. Its training recipe still includes stronger augmentation, label smoothing, and a cosine scheduler, so it should be described as a tuned centralized comparison rather than a strictly controlled FedAvg ablation.
+
+## Configuration
+
+`pyproject.toml` contains defaults used by `flwr run` and documents the experiment configuration. `simulate.py` accepts equivalent command-line options and supplies them to the public simulation API.
+
+| Setting | Default |
+|---|---:|
+| `num-server-rounds` | 100 |
+| `fraction-evaluate` | 0.5 |
+| `local-epochs` | 2 |
+| `learning-rate` | 0.05 |
+| `batch-size` | 128 |
+| `seed` | 42 |
+| `device` | `cpu` |
+| `early-stop-patience` | 7 |
+| `early-stop-min-delta` | 0.001 |
+| `output-dir` | `artifacts` |
+| `max-train-samples` | `0` (all) |
+| `max-validation-samples` | `0` (all) |
+| `max-test-samples` | `0` (all) |
+
+## Model architecture
+
+All entry points import `pytorchexample.model.Net`:
+
+```text
+Input: 3 × 32 × 32
+  → Conv-BN-ReLU ×2, 64 channels, MaxPool
+  → Conv-BN-ReLU ×2, 128 channels, MaxPool
+  → Conv-BN-ReLU ×2, 256 channels, MaxPool
+  → Flatten
+  → Dropout(0.5)
+  → Linear(4096 → 512), ReLU
+  → Dropout(0.5)
+  → Linear(512 → 10)
+```
+
+The convolution bias parameters are retained because they are present in the shipped checkpoint. The installation check verifies that `best_fl_model.pt` loads with `strict=True`.
 
 ## How FedAvg works
 
-In each round, for every client (say there are `K` of them):
+For client `k`, let `n_k` be its local sample count and let `n` be the total samples participating in a round. After local training produces client weights `w_k`, FedAvg computes:
 
-1. Receive the current weights `w_t` from the server
-2. Train on its own data for `E` epochs, getting `w_t^k`
-3. The server takes everyone's weights and averages them, weighted:
-
-```
-w_(t+1) = Σ_k ( n_k / n ) * w_t^k
+```text
+w_next = Σ_k (n_k / n) × w_k
 ```
 
-`n_k` is the number of samples for client `k`, `n` is the total sum. This is exactly what `strategy.FedAvg` in `server_app.py` does, via the `num-examples` value each client reports back. No magic hidden anywhere.
+Flower's `FedAvg` strategy performs the weighted aggregation using the `num-examples` metric returned by each ClientApp.
 
-## Things to know before you start
-- CIFAR-10 is downloaded only on the first run of the script; after that the `HF_*_OFFLINE=1` variables let it always run offline
+## Troubleshooting
+
+### `ModuleNotFoundError`
+
+Confirm that the virtual environment is active and reinstall from the repository root:
+
+```bash
+python -m pip install -e .
+python -m pytorchexample.check_install
+```
+
+### CIFAR-10 is unavailable in offline mode
+
+Run once without `--offline` while connected to the internet:
+
+```bash
+python predict.py
+```
+
+### Simulation uses too much memory
+
+Reduce clients, batch size, or per-client CPU allocation:
+
+```bash
+python simulate.py --clients 2 --rounds 2 --batch-size 64 --client-cpus 1
+```
+
+### CUDA was requested but is unavailable
+
+Use CPU, or ensure the PyTorch build and Ray worker resource settings can access CUDA:
+
+```bash
+python simulate.py --device cpu
+```
+
+## Historical experiment result
+
+The committed `fl_round_results.json` and `best_fl_model.pt` represent the original course experiment. Its best reported global test accuracy was 91.18% at round 57, with early stopping at round 64. New runs are written under `artifacts/` so these reference files remain unchanged.
+
 ## Credits
 
-The base of this project (`pytorchexample/` and the original example skeleton) comes from `quickstart-pytorch` in [`adap/flower`](https://github.com/adap/flower) under Apache-2.0 (see `LICENSE`). The early stopping, the glue that makes `_run_simulation()` run in-process, and all the prediction/visualization tooling I built on top myself for this course project. FedAvg itself uses Flower's built-in `strategy.FedAvg` directly (see `server_app.py`) rather than a from-scratch reimplementation.
+The initial project structure was based on Flower's `quickstart-pytorch` example, licensed under Apache-2.0. Federated aggregation uses Flower's built-in `FedAvg` strategy.

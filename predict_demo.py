@@ -1,369 +1,329 @@
-"""
-PREDICT DEMO -- two-part live demo for the FedAvg-trained VGG model.
+"""Interactive prediction demo for the shipped federated CIFAR-10 model."""
 
-  PART A: report the REAL accuracy of the model on the FULL CIFAR-10 test set
-          (all 10,000 held-out images) + a per-class breakdown.  This is the
-          honest ~91% number -- unlike a 20-image sample, it does not swing.
+from __future__ import annotations
 
-  PART B: run the model on YOUR OWN images downloaded from the internet.
-          Drop any .jpg/.png into  ./demo_images/  (next to this script) and this script
-          resizes each to 32x32, predicts the class, and prints the model's
-          confidence (softmax %).  A labelled grid is saved to demo_predictions.png.
-
-On launch it shows a MENU to pick what to run (or pass the number as an
-argument to skip the menu, e.g. `python predict_demo.py 1`):
-    [1] Part A -- full test-set accuracy (10,000 images)
-    [2] Part B -- predict my downloaded images (./demo_images)
-    [3] Both A and B
-    [4] Sample N random CIFAR test images (visual, with true label)
-
-RUN:
-    source .venv/bin/activate      # or your own virtualenv
-    cd CS268-Federated-Learning
-    python predict_demo.py          # shows the menu
-    python predict_demo.py 3         # or jump straight to a mode
-
-Notes:
-- Loads best_fl_model.pt (6-conv VGG, ~91% on full test set), shipped in this repo.
-- Uses the HuggingFace-cached CIFAR-10 ("uoft-cs/cifar10") for Part A. No download.
-- Auto-selects device: MPS > CUDA > CPU.
-- Part B reads from the `demo_images/` folder next to this script -- drop your
-  own .jpg/.png files in there. Skipped gracefully (with instructions) if empty.
-"""
-
-import os
-
-# Offline guard -- CIFAR-10 is already in the HF cache. Must precede `datasets`.
-os.environ["HF_HUB_OFFLINE"] = "1"
-os.environ["HF_DATASETS_OFFLINE"] = "1"
-
+import argparse
 import glob
+import os
 import random
 import sys
+from pathlib import Path
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+
+def _offline_requested(argv: list[str]) -> bool:
+    env_value = os.getenv("FL_OFFLINE", "").strip().lower()
+    return "--offline" in argv or env_value in {"1", "true", "yes", "on"}
+
+
+OFFLINE = _offline_requested(sys.argv[1:])
+if OFFLINE:
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["HF_DATASETS_OFFLINE"] = "1"
+
 import datasets
-datasets.logging.set_verbosity_error()  # quiet the noisy warnings for a clean stage
+import torch
+import torch.nn.functional as F
 from datasets import load_dataset
 from PIL import Image
 from torch.utils.data import DataLoader
 from torchvision.transforms import Compose, Normalize, Resize, ToTensor
 
-# ---------------------------------------------------------------------------
-# Config -- must match training so the weights load and inputs align
-# ---------------------------------------------------------------------------
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_IN = os.path.join(SCRIPT_DIR, "best_fl_model.pt")
-DEMO_DIR = os.path.join(SCRIPT_DIR, "demo_images")   # drop your own images here
-IMG_OUT = "demo_predictions.png"                     # labelled grid for Part B
-IMG_OUT_SAMPLE = "sample_predictions.png"            # labelled grid for the sample mode
-SAMPLE_N = 20                                        # images for the random-sample mode
+datasets.logging.set_verbosity_error()
+
+from pytorchexample.model import (
+    CIFAR10_CLASSES,
+    CIFAR10_MEAN,
+    CIFAR10_STD,
+    Net,
+    pick_device,
+)
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_MODEL = SCRIPT_DIR / "best_fl_model.pt"
+DEMO_DIR = SCRIPT_DIR / "demo_images"
+DEFAULT_CUSTOM_OUTPUT = SCRIPT_DIR / "demo_predictions.png"
+DEFAULT_SAMPLE_OUTPUT = SCRIPT_DIR / "sample_predictions.png"
+SAMPLE_SIZE = 20
 SEED = 42
 
-CLASSES = ["airplane", "automobile", "bird", "cat", "deer",
-           "dog", "frog", "horse", "ship", "truck"]
+_test_transform = Compose(
+    [ToTensor(), Normalize(CIFAR10_MEAN, CIFAR10_STD)]
+)
+_custom_transform = Compose(
+    [Resize((32, 32)), ToTensor(), Normalize(CIFAR10_MEAN, CIFAR10_STD)]
+)
 
-MEAN, STD = (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
-te_tf = Compose([ToTensor(), Normalize(MEAN, STD)])                    # CIFAR (already 32x32)
-demo_tf = Compose([Resize((32, 32)), ToTensor(), Normalize(MEAN, STD)])  # web images -> 32x32
 
-
-def apply_te(batch):
-    batch["img"] = [te_tf(x) for x in batch["img"]]
+def _apply_test(batch):
+    batch["img"] = [_test_transform(image) for image in batch["img"]]
     return batch
 
 
-def collate(x):
-    return (torch.stack([b["img"] for b in x]),
-            torch.tensor([b["label"] for b in x]))
+def _collate(batch):
+    return (
+        torch.stack([item["img"] for item in batch]),
+        torch.tensor([item["label"] for item in batch]),
+    )
 
 
-# ---------------------------------------------------------------------------
-# CNN architecture -- must match best_fl_model.pt (the saved state_dict).
-# 6-conv VGG-style: 3 blocks (2 convs each) 64 -> 128 -> 256, then a
-# 4096 -> 512 -> 10 classifier. Conv layers keep their bias.
-# ---------------------------------------------------------------------------
-class CNN(nn.Module):
-    def __init__(self):
-        super().__init__()
-
-        def block(i, o):
-            return nn.Sequential(
-                nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(),
-                nn.Conv2d(o, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(),
-                nn.MaxPool2d(2))
-
-        self.features = nn.Sequential(block(3, 64), block(64, 128), block(128, 256))
-        self.classifier = nn.Sequential(
-            nn.Flatten(), nn.Dropout(0.5),
-            nn.Linear(256 * 4 * 4, 512), nn.ReLU(), nn.Dropout(0.5),
-            nn.Linear(512, 10))
-
-    def forward(self, x):
-        return self.classifier(self.features(x))
+def load_cifar10_test():
+    try:
+        return load_dataset("uoft-cs/cifar10", split="test")
+    except Exception as exc:
+        if OFFLINE:
+            raise SystemExit(
+                "CIFAR-10 is not cached. Run once without --offline while connected "
+                "to the internet, then retry."
+            ) from exc
+        raise SystemExit(
+            f"Unable to download/load CIFAR-10. Original error: {exc}"
+        ) from exc
 
 
-def pick_device():
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+def load_model(model_path: Path, device: torch.device) -> Net:
+    if not model_path.exists():
+        raise SystemExit(f"Model checkpoint not found: {model_path}")
+    model = Net().to(device)
+    state_dict = torch.load(model_path, map_location=device, weights_only=True)
+    model.load_state_dict(state_dict, strict=True)
+    model.eval()
+    print(f"Loaded {model_path.name} on {device.type}\n")
+    return model
 
 
-# ---------------------------------------------------------------------------
-# PART A -- honest accuracy on the full 10,000-image test set
-# ---------------------------------------------------------------------------
-def score_full_testset(model, dev):
-    print("+" + "-" * 68 + "+", flush=True)
-    print("|" + " PART A -- ACCURACY ON THE FULL CIFAR-10 TEST SET ".center(68) + "|", flush=True)
-    print("|" + " all 10,000 held-out images (never trained on) ".center(68) + "|", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
+def save_grid(
+    images,
+    titles: list[str],
+    output: Path,
+    title_colors: list[str] | None = None,
+) -> None:
+    import math
 
-    ds = load_dataset("uoft-cs/cifar10")["test"].with_transform(apply_te)
-    loader = DataLoader(ds, batch_size=256, collate_fn=collate)
+    import matplotlib
 
-    n_class = len(CLASSES)
-    per_correct = [0] * n_class
-    per_total = [0] * n_class
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    count = len(images)
+    columns = min(5, count)
+    rows = math.ceil(count / columns)
+    figure, axes = plt.subplots(rows, columns, figsize=(columns * 2.2, rows * 2.4))
+    axes = axes.flatten() if count > 1 else [axes]
+    title_colors = title_colors or ["black"] * count
+
+    for index, axis in enumerate(axes):
+        if index < count:
+            axis.imshow(images[index])
+            axis.set_title(titles[index], fontsize=8, color=title_colors[index])
+        axis.axis("off")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    figure.tight_layout()
+    figure.savefig(output, dpi=120)
+    plt.close(figure)
+
+
+def score_full_testset(model: Net, device: torch.device) -> float:
+    print("Full CIFAR-10 test-set accuracy (10,000 held-out images)")
+    dataset = load_cifar10_test().with_transform(_apply_test)
+    loader = DataLoader(dataset, batch_size=256, shuffle=False, collate_fn=_collate)
+
+    per_correct = [0] * len(CIFAR10_CLASSES)
+    per_total = [0] * len(CIFAR10_CLASSES)
     correct = 0
 
     with torch.no_grad():
-        for imgs, labels in loader:
-            imgs, labels = imgs.to(dev), labels.to(dev)
-            preds = model(imgs).argmax(1)
-            correct += (preds == labels).sum().item()
-            for p, t in zip(preds.cpu().tolist(), labels.cpu().tolist()):
-                per_total[t] += 1
-                per_correct[t] += int(p == t)
+        for images, labels in loader:
+            predictions = model(images.to(device)).argmax(dim=1)
+            labels = labels.to(device)
+            correct += (predictions == labels).sum().item()
+            for prediction, label in zip(
+                predictions.cpu().tolist(), labels.cpu().tolist()
+            ):
+                per_total[label] += 1
+                per_correct[label] += int(prediction == label)
 
-    total = len(ds)
-    acc = correct / total * 100
+    total = len(dataset)
+    accuracy = correct / total * 100
+    print("-" * 44)
+    print(f"{'class':<12} {'correct/total':>14} {'accuracy':>10}")
+    print("-" * 44)
+    for index, class_name in enumerate(CIFAR10_CLASSES):
+        class_correct = per_correct[index]
+        class_total = per_total[index]
+        print(
+            f"{class_name:<12} {f'{class_correct}/{class_total}':>14} "
+            f"{class_correct / class_total * 100:>9.1f}%"
+        )
+    print("-" * 44)
+    print(f"{'OVERALL':<12} {f'{correct}/{total}':>14} {accuracy:>9.2f}%\n")
+    return accuracy
 
-    print("-" * 70, flush=True)
-    print(f" {'class':<12} {'correct/total':>14} {'accuracy':>10}", flush=True)
-    print("-" * 70, flush=True)
-    for i, name in enumerate(CLASSES):
-        c, t = per_correct[i], per_total[i]
-        print(f" {name:<12} {f'{c}/{t}':>14} {c / t * 100:>9.1f}%", flush=True)
-    print("-" * 70, flush=True)
-    print(f" OVERALL      {f'{correct}/{total}':>14} {acc:>9.2f}%", flush=True)
-    print("+" + "-" * 68 + "+\n", flush=True)
-    return acc
 
-
-# ---------------------------------------------------------------------------
-# PART B -- predict on your own downloaded images
-# ---------------------------------------------------------------------------
-def gather_images(folder):
-    exts = ("*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp",
-            "*.JPG", "*.JPEG", "*.PNG", "*.WEBP", "*.BMP")
-    paths = []
-    for e in exts:
-        paths.extend(glob.glob(os.path.join(folder, e)))
+def _gather_images(folder: Path) -> list[Path]:
+    patterns = ("*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp")
+    paths: list[Path] = []
+    for pattern in patterns:
+        paths.extend(Path(path) for path in glob.glob(str(folder / pattern)))
+        paths.extend(Path(path) for path in glob.glob(str(folder / pattern.upper())))
     return sorted(set(paths))
 
 
-def predict_downloaded(model, dev):
-    print("+" + "-" * 68 + "+", flush=True)
-    print("|" + " PART B -- PREDICT ON YOUR DOWNLOADED IMAGES ".center(68) + "|", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
-    print(f" Folder: {DEMO_DIR}", flush=True)
-
-    paths = gather_images(DEMO_DIR)
+def predict_custom_images(
+    model: Net, device: torch.device, output: Path
+) -> None:
+    print(f"Custom image folder: {DEMO_DIR}")
+    paths = _gather_images(DEMO_DIR)
     if not paths:
-        print(" (no images found -- drop .jpg/.png files into the folder above,", flush=True)
-        print("  then re-run.  CIFAR-10 knows: " + ", ".join(CLASSES) + ")", flush=True)
-        print("+" + "-" * 68 + "+", flush=True)
+        print(
+            "No images found. Add JPG/PNG images to demo_images/ and run mode 2 again.\n"
+        )
         return
 
-    pil_images, tensors, names = [], [], []
-    for p in paths:
+    pil_images = []
+    tensors = []
+    names = []
+    for path in paths:
         try:
-            img = Image.open(p).convert("RGB")
-        except Exception as e:
-            print(f" (skipped {os.path.basename(p)}: {e})", flush=True)
+            image = Image.open(path).convert("RGB")
+        except Exception as exc:  # noqa: BLE001 - continue past unreadable user files
+            print(f"Skipped {path.name}: {exc}")
             continue
-        pil_images.append(img)
-        tensors.append(demo_tf(img))
-        names.append(os.path.basename(p))
+        pil_images.append(image)
+        tensors.append(_custom_transform(image))
+        names.append(path.name)
 
     if not tensors:
-        print(" (no readable images)", flush=True)
-        print("+" + "-" * 68 + "+", flush=True)
+        print("No readable images found.\n")
         return
 
-    batch = torch.stack(tensors).to(dev)
     with torch.no_grad():
-        probs = F.softmax(model(batch), dim=1)
-        conf, preds = probs.max(1)
-    preds = preds.cpu().tolist()
-    conf = conf.cpu().tolist()
+        probabilities = F.softmax(model(torch.stack(tensors).to(device)), dim=1)
+        confidence, predictions = probabilities.max(dim=1)
 
-    print("-" * 70, flush=True)
-    print(f" {'file':<26} {'prediction':<12} {'confidence':>10}", flush=True)
-    print("-" * 70, flush=True)
-    for name, p, c in zip(names, preds, conf):
-        short = name if len(name) <= 25 else name[:22] + "..."
-        print(f" {short:<26} {CLASSES[p]:<12} {c * 100:>9.1f}%", flush=True)
-    print("-" * 70, flush=True)
-    print(f" {len(names)} image(s) predicted", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
+    predictions = predictions.cpu().tolist()
+    confidence = confidence.cpu().tolist()
+    print("-" * 58)
+    print(f"{'file':<28} {'prediction':<12} {'confidence':>10}")
+    print("-" * 58)
+    for name, prediction, score in zip(names, predictions, confidence):
+        display_name = name if len(name) <= 27 else name[:24] + "..."
+        print(
+            f"{display_name:<28} {CIFAR10_CLASSES[prediction]:<12} "
+            f"{score * 100:>9.1f}%"
+        )
+    print()
 
-    # Optional labelled grid
-    try:
-        save_grid(pil_images, preds, conf, names)
-        print(f" Saved labelled grid -> {os.path.abspath(IMG_OUT)}", flush=True)
-    except Exception as e:
-        print(f" (matplotlib grid skipped: {e})", flush=True)
-
-
-def save_grid(pil_images, preds, conf, names, titles=None, colors=None, out=IMG_OUT):
-    import math
-    import matplotlib
-    matplotlib.use("Agg")  # headless backend
-    import matplotlib.pyplot as plt
-
-    n = len(pil_images)
-    # Default title: "class  conf%" (used by Part B); sample mode passes its own.
-    if titles is None:
-        titles = [f"{CLASSES[preds[i]]}  {conf[i] * 100:.0f}%" for i in range(n)]
-    if colors is None:
-        colors = ["black"] * n
-
-    cols = min(5, n)
-    rows = math.ceil(n / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.2, rows * 2.4))
-    axes = axes.flatten() if n > 1 else [axes]
-
-    for i, ax in enumerate(axes):
-        if i < n:
-            ax.imshow(pil_images[i])
-            ax.set_title(titles[i], fontsize=8, color=colors[i])
-        ax.axis("off")
-
-    fig.tight_layout()
-    fig.savefig(out, dpi=120)
-    plt.close(fig)
+    titles = [
+        f"{CIFAR10_CLASSES[prediction]} {score * 100:.0f}%"
+        for prediction, score in zip(predictions, confidence)
+    ]
+    save_grid(pil_images, titles, output)
+    print(f"Saved labelled grid to {output}\n")
 
 
-# ---------------------------------------------------------------------------
-# MODE 4 -- sample N random CIFAR test images and show pred vs. true label
-# ---------------------------------------------------------------------------
-def sample_random(model, dev, n=SAMPLE_N):
-    print("+" + "-" * 68 + "+", flush=True)
-    print("|" + f" SAMPLE {n} RANDOM CIFAR TEST IMAGES ".center(68) + "|", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
+def sample_random_images(
+    model: Net, device: torch.device, output: Path, count: int = SAMPLE_SIZE
+) -> None:
+    dataset = load_cifar10_test()
+    indices = list(range(len(dataset)))
+    random.Random(SEED).shuffle(indices)
+    raw = dataset.select(indices[:count])
 
-    test_full = load_dataset("uoft-cs/cifar10")["test"]
-    idx = list(range(len(test_full)))
-    random.Random(SEED).shuffle(idx)
-    idx = idx[:n]
+    images = [raw[index]["img"] for index in range(len(raw))]
+    labels = [raw[index]["label"] for index in range(len(raw))]
+    transformed = raw.with_transform(_apply_test)
+    batch = torch.stack(
+        [transformed[index]["img"] for index in range(len(transformed))]
+    ).to(device)
 
-    raw = test_full.select(idx)
-    pil_images = [raw[i]["img"] for i in range(len(raw))]
-    trues = [raw[i]["label"] for i in range(len(raw))]
-
-    tds = raw.with_transform(apply_te)
-    imgs = torch.stack([tds[i]["img"] for i in range(len(tds))]).to(dev)
     with torch.no_grad():
-        probs = F.softmax(model(imgs), dim=1)
-        conf, preds = probs.max(1)
-    preds = preds.cpu().tolist()
-    conf = conf.cpu().tolist()
+        probabilities = F.softmax(model(batch), dim=1)
+        confidence, predictions = probabilities.max(dim=1)
 
-    print("-" * 70, flush=True)
-    print(f" {'#':>2}  {'predicted':<12} {'actual':<12} {'conf':>6}  result", flush=True)
-    print("-" * 70, flush=True)
+    predictions = predictions.cpu().tolist()
+    confidence = confidence.cpu().tolist()
     correct = 0
-    for i in range(len(preds)):
-        ok = preds[i] == trues[i]
-        correct += int(ok)
-        mark = "OK" if ok else "x wrong"
-        print(f" {i + 1:>2}  {CLASSES[preds[i]]:<12} {CLASSES[trues[i]]:<12} "
-              f"{conf[i] * 100:>5.0f}%  {mark}", flush=True)
-    print("-" * 70, flush=True)
-    print(f" {correct}/{len(preds)} correct on this random sample "
-          f"(NOT the model's true accuracy -- see mode 1 for that)", flush=True)
-    print("+" + "-" * 68 + "+", flush=True)
+    print("-" * 66)
+    print(f"{'#':>3} {'prediction':<12} {'actual':<12} {'confidence':>10} result")
+    print("-" * 66)
+    for index, (prediction, label, score) in enumerate(
+        zip(predictions, labels, confidence), start=1
+    ):
+        is_correct = prediction == label
+        correct += int(is_correct)
+        print(
+            f"{index:>3} {CIFAR10_CLASSES[prediction]:<12} "
+            f"{CIFAR10_CLASSES[label]:<12} {score * 100:>9.1f}% "
+            f"{'OK' if is_correct else 'wrong'}"
+        )
+    print(f"Sample result: {correct}/{len(predictions)} correct\n")
 
-    titles = [f"{CLASSES[preds[i]]} ({conf[i] * 100:.0f}%)\ntrue: {CLASSES[trues[i]]}"
-              for i in range(len(preds))]
-    colors = ["green" if preds[i] == trues[i] else "red" for i in range(len(preds))]
-    try:
-        save_grid(pil_images, None, None, None, titles=titles, colors=colors,
-                  out=IMG_OUT_SAMPLE)
-        print(f" Saved labelled grid -> {os.path.abspath(IMG_OUT_SAMPLE)}", flush=True)
-    except Exception as e:
-        print(f" (matplotlib grid skipped: {e})", flush=True)
-
-
-def load_model(dev):
-    if not os.path.exists(MODEL_IN):
-        print(f"ERROR: '{MODEL_IN}' not found.", file=sys.stderr)
-        sys.exit(1)
-    model = CNN().to(dev)
-    model.load_state_dict(torch.load(MODEL_IN, map_location=dev))
-    model.train(False)  # inference mode
-    print(f" Loaded model: {MODEL_IN}  |  device={dev.type}\n", flush=True)
-    return model
+    titles = [
+        f"{CIFAR10_CLASSES[prediction]} ({score * 100:.0f}%)\n"
+        f"true: {CIFAR10_CLASSES[label]}"
+        for prediction, label, score in zip(predictions, labels, confidence)
+    ]
+    colors = [
+        "green" if prediction == label else "red"
+        for prediction, label in zip(predictions, labels)
+    ]
+    save_grid(images, titles, output, colors)
+    print(f"Saved labelled grid to {output}\n")
 
 
 MENU = """\
 +--------------------------------------------------------------------+
-|                  FEDERATED MODEL -- DEMO MENU                       |
+|                  FEDERATED MODEL - DEMO MENU                        |
 +--------------------------------------------------------------------+
-  [1] Full test-set accuracy       (all 10,000 images -> ~91%)
-  [2] Predict my downloaded images (./demo_images)
-  [3] Both  (1 + 2)
-  [4] Sample 20 random CIFAR test images (visual, pred vs. true)
+  [1] Full test-set accuracy
+  [2] Predict images from ./demo_images
+  [3] Run modes 1 and 2
+  [4] Sample 20 CIFAR-10 test images
   [q] Quit
 +--------------------------------------------------------------------+"""
 
 
-def run_mode(choice, model, dev):
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the federated model demo.")
+    parser.add_argument("mode", nargs="?", choices=("1", "2", "3", "4"))
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument(
+        "--device", choices=("auto", "cpu", "cuda", "mps"), default="auto"
+    )
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--custom-output", type=Path, default=DEFAULT_CUSTOM_OUTPUT)
+    parser.add_argument("--sample-output", type=Path, default=DEFAULT_SAMPLE_OUTPUT)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    choice = args.mode
+    if choice is None:
+        print(MENU)
+        try:
+            choice = input("Choose [1/2/3/4/q]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if choice in {"", "q", "quit", "exit"}:
+            return
+        if choice not in {"1", "2", "3", "4"}:
+            raise SystemExit(f"Unknown mode: {choice}")
+
+    device = pick_device(args.device)
+    model = load_model(args.model, device)
+
     if choice == "1":
-        score_full_testset(model, dev)
+        score_full_testset(model, device)
     elif choice == "2":
-        predict_downloaded(model, dev)
+        predict_custom_images(model, device, args.custom_output)
     elif choice == "3":
-        score_full_testset(model, dev)
-        predict_downloaded(model, dev)
+        score_full_testset(model, device)
+        predict_custom_images(model, device, args.custom_output)
     elif choice == "4":
-        sample_random(model, dev)
-    else:
-        return False
-    return True
-
-
-def main():
-    dev = pick_device()
-
-    # Accept the mode as a CLI arg to skip the menu (e.g. `python predict_demo.py 3`)
-    if len(sys.argv) > 1:
-        choice = sys.argv[1].strip().lower()
-        model = load_model(dev)
-        if not run_mode(choice, model, dev):
-            print(f"Unknown mode '{choice}'. Valid: 1, 2, 3, 4.", file=sys.stderr)
-            sys.exit(1)
-        return
-
-    # Interactive menu
-    print(MENU, flush=True)
-    try:
-        choice = input(" Choose [1/2/3/4/q]: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-    if choice in ("q", "quit", "exit", ""):
-        print(" Bye.", flush=True)
-        return
-
-    model = load_model(dev)
-    if not run_mode(choice, model, dev):
-        print(f" Unknown choice '{choice}'.", flush=True)
+        sample_random_images(model, device, args.sample_output)
 
 
 if __name__ == "__main__":

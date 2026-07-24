@@ -1,24 +1,32 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.26,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "quickstart-pytorch"
-version = "1.1.4"
-description = "Federated Learning with PyTorch and Flower (Quickstart Example)"
+name = "cs268-federated-learning"
+version = "1.2.0"
+description = "Federated learning on CIFAR-10 with Flower and PyTorch"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
 license = {file = "LICENSE"}
 dependencies = [
-    "flwr[simulation]>=1.28.0",
-    "flwr-datasets[vision]>=0.6.0",
+    "flwr[simulation]==1.31.0",
+    "flwr-datasets[vision]==0.6.0",
+    "datasets==4.8.5",
     "torch==2.8.0",
     "torchvision==0.23.0",
+    "matplotlib==3.11.0",
+    "pillow==12.2.0",
 ]
 
+[project.scripts]
+cs268-check = "pytorchexample.check_install:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["."]
+packages = ["pytorchexample"]
 
 [tool.flwr.app]
-publisher = "flwrlabs"
+publisher = "iceink21"
 fab-format-version = 1
 flwr-version-target = "1.31.0"
 
@@ -33,25 +41,11 @@ local-epochs = 2
 learning-rate = 0.05
 batch-size = 128
 save-model = true
-
-
-#######################################################################
-# CONFIGURATION MIGRATION NOTICE:
-#
-# What was previously called "federation config" for SuperLink
-# connections in pyproject.toml has been renamed and moved.
-#
-# These settings are now **SuperLink connection configuration**
-# and are defined in the Flower configuration file.
-#
-# The entries below are commented out intentionally and are kept
-# only as a migration reference.
-#
-# Docs: https://flower.ai/docs/framework/ref-flower-configuration.html
-#######################################################################
-
-# [tool.flwr.federations]
-# default = "local-simulation"
-
-# [tool.flwr.federations.local-simulation]
-# options.num-supernodes = 10
+output-dir = "artifacts"
+seed = 42
+device = "cpu"
+early-stop-patience = 7
+early-stop-min-delta = 0.001
+max-train-samples = 0
+max-validation-samples = 0
+max-test-samples = 0

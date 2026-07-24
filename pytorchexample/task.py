@@ -1,72 +1,51 @@
-"""pytorchexample: A Flower / PyTorch app."""
+"""Model training and CIFAR-10 data loading utilities."""
+
+from __future__ import annotations
+
+import random
 
 import torch
-import torch.nn as nn
 from datasets import load_dataset
 from flwr_datasets import FederatedDataset
 from flwr_datasets.partitioner import IidPartitioner
+from torch import nn
 from torch.utils.data import DataLoader
 from torchvision.transforms import (
-    Compose, Normalize, RandomCrop, RandomHorizontalFlip, ToTensor,
+    Compose,
+    Normalize,
+    RandomCrop,
+    RandomHorizontalFlip,
+    ToTensor,
 )
 
-# CIFAR-10 channel mean/std (standard values)
-_MEAN = (0.4914, 0.4822, 0.4465)
-_STD  = (0.2023, 0.1994, 0.2010)
+from pytorchexample.model import CIFAR10_MEAN, CIFAR10_STD, Net
 
-train_transforms = Compose([
-    RandomCrop(32, padding=4),
-    RandomHorizontalFlip(),
-    ToTensor(),
-    Normalize(_MEAN, _STD),
-])
+train_transforms = Compose(
+    [
+        RandomCrop(32, padding=4),
+        RandomHorizontalFlip(),
+        ToTensor(),
+        Normalize(CIFAR10_MEAN, CIFAR10_STD),
+    ]
+)
 
-test_transforms = Compose([
-    ToTensor(),
-    Normalize(_MEAN, _STD),
-])
+test_transforms = Compose(
+    [
+        ToTensor(),
+        Normalize(CIFAR10_MEAN, CIFAR10_STD),
+    ]
+)
 
-
-def _conv_block(in_ch, out_ch):
-    return nn.Sequential(
-        nn.Conv2d(in_ch, out_ch, 3, padding=1, bias=False),
-        nn.BatchNorm2d(out_ch),
-        nn.ReLU(inplace=True),
-        nn.Conv2d(out_ch, out_ch, 3, padding=1, bias=False),
-        nn.BatchNorm2d(out_ch),
-        nn.ReLU(inplace=True),
-        nn.MaxPool2d(2, 2),
-    )
+_federated_datasets: dict[int, FederatedDataset] = {}
 
 
-class Net(nn.Module):
-    """Simple VGG-style CNN for CIFAR-10 (32×32 → 3 conv blocks → FC).
+def seed_everything(seed: int) -> None:
+    """Seed the common random number generators used by this project."""
 
-    3-block architecture trained from scratch — matches the centralized
-    Colab baseline so FL vs. centralised comparisons are apples-to-apples.
-    """
-
-    def __init__(self):
-        super().__init__()
-        self.features = nn.Sequential(
-            _conv_block(3,   64),   # 32×32 → 16×16
-            _conv_block(64,  128),  # 16×16 →  8×8
-            _conv_block(128, 256),  #  8×8  →  4×4
-        )
-        self.classifier = nn.Sequential(
-            nn.Flatten(),
-            nn.Dropout(0.5),
-            nn.Linear(256 * 4 * 4, 512),
-            nn.ReLU(inplace=True),
-            nn.Dropout(0.5),
-            nn.Linear(512, 10),
-        )
-
-    def forward(self, x):
-        return self.classifier(self.features(x))
-
-
-fds = None  # Cache FederatedDataset
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def _apply_train(batch):
@@ -79,70 +58,118 @@ def _apply_test(batch):
     return batch
 
 
-def load_data(partition_id: int, num_partitions: int, batch_size: int):
-    """Load partition CIFAR-10 data with train augmentation."""
-    global fds
-    if fds is None:
+def load_data(
+    partition_id: int,
+    num_partitions: int,
+    batch_size: int,
+    seed: int = 42,
+    max_train_samples: int = 0,
+    max_validation_samples: int = 0,
+):
+    """Load one IID CIFAR-10 partition and split it into train/validation sets."""
+
+    if num_partitions not in _federated_datasets:
         partitioner = IidPartitioner(num_partitions=num_partitions)
-        fds = FederatedDataset(
+        _federated_datasets[num_partitions] = FederatedDataset(
             dataset="uoft-cs/cifar10",
             partitioners={"train": partitioner},
         )
-    partition = fds.load_partition(partition_id)
-    split = partition.train_test_split(test_size=0.2, seed=42)
 
+    partition = _federated_datasets[num_partitions].load_partition(partition_id)
+    split = partition.train_test_split(test_size=0.2, seed=seed)
+    if max_train_samples > 0:
+        split["train"] = split["train"].select(
+            range(min(max_train_samples, len(split["train"])))
+        )
+    if max_validation_samples > 0:
+        split["test"] = split["test"].select(
+            range(min(max_validation_samples, len(split["test"])))
+        )
+
+    generator = torch.Generator().manual_seed(seed + partition_id)
     trainloader = DataLoader(
         split["train"].with_transform(_apply_train),
         batch_size=batch_size,
         shuffle=True,
+        generator=generator,
     )
     testloader = DataLoader(
         split["test"].with_transform(_apply_test),
         batch_size=batch_size,
+        shuffle=False,
     )
     return trainloader, testloader
 
 
-def load_centralized_dataset():
-    """Load full CIFAR-10 test set for global evaluation."""
+def load_centralized_dataset(batch_size: int = 128, max_samples: int = 0):
+    """Load the complete CIFAR-10 test set for global evaluation."""
+
     test_dataset = load_dataset("uoft-cs/cifar10", split="test")
-    dataset = test_dataset.with_format("torch").with_transform(_apply_test)
-    return DataLoader(dataset, batch_size=128)
+    if max_samples > 0:
+        test_dataset = test_dataset.select(range(min(max_samples, len(test_dataset))))
+    dataset = test_dataset.with_transform(_apply_test)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=False)
 
 
-def train(net, trainloader, epochs, lr, device):
-    """Train the model on the training set."""
+def train(net, trainloader, epochs: int, lr: float, device: torch.device) -> float:
+    """Train the model on one client's local dataset."""
+
+    if epochs <= 0:
+        raise ValueError("epochs must be greater than zero")
+    if len(trainloader) == 0:
+        raise ValueError("trainloader is empty")
+
     net.to(device)
+    net.train()
     criterion = nn.CrossEntropyLoss().to(device)
     optimizer = torch.optim.SGD(
         net.parameters(), lr=lr, momentum=0.9, weight_decay=5e-4
     )
-    net.train()
+
     running_loss = 0.0
     for _ in range(epochs):
         for batch in trainloader:
             images = batch["img"].to(device)
             labels = batch["label"].to(device)
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             loss = criterion(net(images), labels)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
+
     return running_loss / (epochs * len(trainloader))
 
 
-def test(net, testloader, device):
-    """Validate the model on the test set."""
+@torch.no_grad()
+def test(net, testloader, device: torch.device) -> tuple[float, float]:
+    """Evaluate the model without updating Dropout or BatchNorm state."""
+
+    if len(testloader) == 0:
+        raise ValueError("testloader is empty")
+
     net.to(device)
-    criterion = nn.CrossEntropyLoss()
-    correct, loss = 0, 0.0
-    with torch.no_grad():
-        for batch in testloader:
-            images = batch["img"].to(device)
-            labels = batch["label"].to(device)
-            outputs = net(images)
-            loss += criterion(outputs, labels).item()
-            correct += (torch.max(outputs.data, 1)[1] == labels).sum().item()
+    net.eval()
+    criterion = nn.CrossEntropyLoss().to(device)
+    correct = 0
+    total_loss = 0.0
+
+    for batch in testloader:
+        images = batch["img"].to(device)
+        labels = batch["label"].to(device)
+        outputs = net(images)
+        total_loss += criterion(outputs, labels).item()
+        correct += (outputs.argmax(dim=1) == labels).sum().item()
+
     accuracy = correct / len(testloader.dataset)
-    loss = loss / len(testloader)
-    return loss, accuracy
+    average_loss = total_loss / len(testloader)
+    return average_loss, accuracy
+
+
+__all__ = [
+    "Net",
+    "load_centralized_dataset",
+    "load_data",
+    "seed_everything",
+    "test",
+    "train",
+]
